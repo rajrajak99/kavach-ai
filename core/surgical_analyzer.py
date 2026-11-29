@@ -627,8 +627,15 @@ class SurgicalAnalyzer:
                 if isinstance(node.func, ast.Attribute) and node.func.attr in ("execute", "executemany"):
                     if node.args:
                         arg0 = node.args[0]
+                        has_bind_params = len(node.args) >= 2 or any(
+                            kw.arg in ("params", "parameters") for kw in node.keywords
+                        )
                         if isinstance(arg0, ast.Name) and arg0.id in tainted_sql_vars:
                             orig_line, _, var_name = tainted_sql_vars[arg0.id]
+                            orig_src = lines_by_num.get(orig_line, "")
+                            # Skip when bind parameters are passed alongside placeholder markers and no quoted value interpolation
+                            if has_bind_params and ("%s" in orig_src or "?" in orig_src) and not re.search(r"['\"]\s*\{", orig_src):
+                                continue
                             is_relevant = (node.lineno in changed_line_nums) or (orig_line in changed_line_nums)
                             if is_relevant:
                                 report_line = node.lineno if node.lineno in changed_line_nums else orig_line
@@ -1290,56 +1297,92 @@ class SurgicalAnalyzer:
                     if re.search(r'["\'][^"\']*/[^"\']*["\']', line_str):
                         continue
 
-                    # Validate with Python AST parser to guarantee it is valid Python code with division
+                    # Validate with Python AST parser to guarantee it is valid Python code with numeric division
                     try:
                         parsed_line = ast.parse(stripped)
-                        has_div = any(isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) for n in ast.walk(parsed_line))
-                        if not has_div:
+                        div_nodes = [n for n in ast.walk(parsed_line) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)]
+                        if not div_nodes:
                             continue
                     except Exception:
                         continue
 
-                    denom_match = None
-                    path_terms = ('path', 'dir', 'directory', 'folder', 'file', 'filename', 'filepath', 'url', 'route', 'stem', 'suffix', 'root', 'parent', 'base')
-                    if any(k in line_str for k in ("Path(", ".parent", ".resolve", "Path.", "pathlib")):
+                    path_terms = (
+                        'path', 'dir', 'directory', 'folder', 'file', 'filename', 'filepath',
+                        'url', 'route', 'stem', 'suffix', 'root', 'parent', 'base',
+                        'workspace', 'tmp', 'box', 'inflight', 'dead', 'young', 'sub'
+                    )
+                    if any(k in line_str for k in (
+                        "Path(", ".parent", ".resolve", "Path.", "pathlib",
+                        ".mkdir", ".write_bytes", ".write_text", ".read_bytes", ".read_text",
+                        ".exists(", ".unlink(", "os.utime"
+                    )):
                         continue
 
-                    if re.search(r'\b[a-zA-Z_]\w*\s*/\s*([a-zA-Z_]\w*)\b', line_str) and not re.search(r'if\s+.*?!=\s*0', line_str):
-                        # Ensure not inside a string literal
-                        if not (stripped.startswith(('"', "'", 'r"', "r'", 'f"', "f'")) or stripped.endswith(('",', "',", '")', '"', "'"))):
-                            denom_match = re.search(r'\b([a-zA-Z_]\w*)\s*/\s*([a-zA-Z_]\w*)\b', line_str)
-                            num_var = denom_match.group(1).lower()
-                            denom = denom_match.group(2)
-                            denom_lower = denom.lower()
+                    if re.search(r'if\s+.*?!=\s*0', line_str):
+                        continue
 
-                            # Exempt path-joining / directory path operations
-                            if any(t in denom_lower for t in path_terms) or any(t in num_var for t in path_terms) or num_var in ('path', 'p', 'root', 'src', 'dst'):
+                    # Inspect actual AST division denominators (ignores comments and string literals)
+                    denom = None
+                    for div_node in div_nodes:
+                        # Skip Path / f"..." or Path / "..." joins
+                        if isinstance(div_node.right, ast.JoinedStr):
+                            continue
+                        if isinstance(div_node.right, ast.Constant):
+                            continue
+                        # Skip explicit positive lower-bound guards like max(len(x), 1)
+                        if isinstance(div_node.right, ast.Call) and isinstance(div_node.right.func, ast.Name) and div_node.right.func.id == "max":
+                            if any(isinstance(a, ast.Constant) and isinstance(a.value, (int, float)) and a.value > 0 for a in div_node.right.args):
                                 continue
 
-                            if denom not in ['2', '10', '100', '1000', 'len', 'total_count', 'length', 'size', 'count']:
-                                # Check preceding 3 lines for guard on denom
-                                is_guarded = False
-                                for back_idx in range(max(1, line_num - 3), line_num):
-                                    prev_line = lines_by_num.get(back_idx, "")
-                                    if re.search(rf'\b{denom}\s*(?:<=|<|==|!=)\s*0\b', prev_line) or re.search(rf'\bif\s+(?:not\s+{denom}|{denom}\s*>\s*0)\b', prev_line):
-                                        is_guarded = True
-                                        break
-                                if is_guarded:
-                                    continue
+                        # Extract denominator identifier
+                        cand_denom = None
+                        if isinstance(div_node.right, ast.Name):
+                            cand_denom = div_node.right.id
+                        elif isinstance(div_node.right, ast.Attribute):
+                            cand_denom = div_node.right.attr
 
-                                replaced_line = re.sub(rf'/(\s*){re.escape(denom)}\b', r'/\1safe_' + denom, line_str.strip())
-                                fixed = f"{indent_str}safe_{denom} = {denom} if {denom} != 0 else 1e-7\n{indent_str}{replaced_line}"
-                                findings.append(PatchFinding(
-                                    severity="CRITICAL",
-                                    category="Unchecked ZeroDivisionError",
-                                    line_number=line_num,
-                                    problem_code=line_str.strip(),
-                                    fixed_code=fixed.strip(),
-                                    explanation=f"Division by variable '{denom}' without guard against zero. Triggers ZeroDivisionError if variable evaluates to 0.",
-                                    github_suggestion_block=f"```suggestion\n{fixed}\n```",
-                                    cwe_id="CWE-369",
-                                    language="python"
-                                ))
+                        if not cand_denom:
+                            continue
+
+                        # Extract numerator identifier to filter pathlib Path / var
+                        num_var = ""
+                        if isinstance(div_node.left, ast.Name):
+                            num_var = div_node.left.id.lower()
+                        elif isinstance(div_node.left, ast.Attribute):
+                            num_var = div_node.left.attr.lower()
+
+                        denom_lower = cand_denom.lower()
+                        if any(t in denom_lower for t in path_terms) or any(t in num_var for t in path_terms) or num_var in ('path', 'p', 'root', 'src', 'dst'):
+                            continue
+
+                        if cand_denom not in ['2', '10', '100', '1000', 'len', 'total_count', 'length', 'size', 'count']:
+                            denom = cand_denom
+                            break
+
+                    if denom:
+                        # Check preceding 6 lines for guard on denom
+                        is_guarded = False
+                        for back_idx in range(max(1, line_num - 6), line_num):
+                            prev_line = lines_by_num.get(back_idx, "")
+                            if re.search(rf'\b{re.escape(denom)}\s*(?:<=|<|==|!=|>)\s*0\b', prev_line) or re.search(rf'\bif\s+(?:not\s+{re.escape(denom)}|{re.escape(denom)}\s*>\s*0)\b', prev_line):
+                                is_guarded = True
+                                break
+                        if is_guarded:
+                            continue
+
+                        replaced_line = re.sub(rf'/(\s*){re.escape(denom)}\b', r'/\1safe_' + denom, line_str.strip())
+                        fixed = f"{indent_str}safe_{denom} = {denom} if {denom} != 0 else 1e-7\n{indent_str}{replaced_line}"
+                        findings.append(PatchFinding(
+                            severity="CRITICAL",
+                            category="Unchecked ZeroDivisionError",
+                            line_number=line_num,
+                            problem_code=line_str.strip(),
+                            fixed_code=fixed.strip(),
+                            explanation=f"Division by variable '{denom}' without guard against zero. Triggers ZeroDivisionError if variable evaluates to 0.",
+                            github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                            cwe_id="CWE-369",
+                            language="python"
+                        ))
 
         return findings
 
