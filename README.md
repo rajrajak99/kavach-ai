@@ -245,6 +245,25 @@ kavach-ai/
 If you find Kavach AI helpful, please consider **giving it a star on GitHub!** It helps more open-source maintainers eliminate security debt.
 
 ---
+
+## 💳 Pricing
+
+| Plan | Price | Who It's For | Included |
+|---|---|---|---|
+| **Free Community** | **$0 / forever** | Public & Open-Source repos | Unlimited public PR scans, CLI, sub-16ms AST gate |
+| **Developer Pro** | **$1 / month** *(or $10/yr)* | Solo indie devs (private repos) | Unlimited private repos (1 seat), PR suggestion bot, VS Code quick-fixes |
+| **Growth Team** | **$99 / month** *(or $990/yr)* | Seed / Series A teams (up to 15 devs) | Zero per-seat tax, automated PR blocker, SOC 2 / ISO 27001 reports, 30-Day VIP Pilot (Free) |
+| **Enterprise** | **$499 / month** | Regulated orgs & banks | Unlimited seats, air-gapped Docker runner, custom AST rules, SLA |
+
+> **30-Day VIP Enterprise Pilot (1 Month Free):** Email **[team.kavachai@gmail.com](mailto:team.kavachai@gmail.com?subject=Kavach%20AI%20License%20%2F%2030-Day%20VIP%20Pilot)** with your GitHub org/repo name to receive a signed license key (`KAVACH-...`) within minutes.
+
+Activate anywhere:
+```bash
+kavach --login <YOUR_LICENSE_KEY>
+# Or set GitHub Secret: KAVACH_LICENSE_KEY
+```
+
+---
 ## 📄 License & Commercial Rights
 
 Kavach AI is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
