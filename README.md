@@ -248,14 +248,14 @@ If you find Kavach AI helpful, please consider **giving it a star on GitHub!** I
 
 ## 💳 Pricing
 
-| Plan | Price | Who It's For | Included |
-|---|---|---|---|
-| **Free Community** | **$0 / forever** | Public & Open-Source repos | Unlimited public PR scans, CLI, sub-16ms AST gate |
-| **Developer Pro** | **$1 / month** *(or $10/yr)* | Solo indie devs (private repos) | Unlimited private repos (1 seat), PR suggestion bot, VS Code quick-fixes |
-| **Growth Team** | **$99 / month** *(or $990/yr)* | Seed / Series A teams (up to 15 devs) | Zero per-seat tax, automated PR blocker, SOC 2 / ISO 27001 reports, 30-Day VIP Pilot (Free) |
-| **Enterprise** | **$499 / month** | Regulated orgs & banks | Unlimited seats, air-gapped Docker runner, custom AST rules, SLA |
+| Plan | Price | Who It's For | Included | Get Started |
+|---|---|---|---|---|
+| **Free Community** | **$0 / forever** | Public & Open-Source repos | Unlimited public PR scans, CLI, sub-16ms AST gate | [Install Action →](https://github.com/marketplace/actions/kavach-ai-security-inspector) |
+| **Developer Pro** | **$1 / month** *(or $10/yr)* | Solo indie devs (private repos) | Unlimited private repos (1 seat), PR suggestion bot, VS Code quick-fixes | [1-Click Email →](mailto:rajabhaiyarajak2008@gmail.com?subject=%5BKavach%20AI%5D%20Subscribe%20to%20Developer%20Pro%20(%241%2Fmo)&body=Hi%20Raja%2C%0A%0AI%20want%20to%20get%20the%20Developer%20Pro%20plan%20(%241%2Fmo%20or%20%2410%2Fyr).%0A%0AGitHub%20Username%3A%20%0APreferred%20Payment%20(UPI%20%2F%20Card)%3A%20%0A%0AThanks!) |
+| **Growth Team** | **$99 / month** *(or $990/yr)* | Seed / Series A teams (up to 15 devs) | Zero per-seat tax, automated PR blocker, SOC 2 / ISO 27001 reports, 30-Day VIP Pilot (Free) | [1-Click Email →](mailto:rajabhaiyarajak2008@gmail.com?subject=%5BKavach%20AI%5D%20Subscribe%20to%20Growth%20Team%20(%2499%2Fmo)&body=Hi%20Raja%2C%0A%0AI%20want%20to%20activate%20Growth%20Team%20(%2499%2Fmo%20%2B%2030-Day%20VIP%20Pilot).%0A%0ACompany%20%2F%20GitHub%20Org%3A%20%0APreferred%20Payment%20(UPI%20%2F%20Card%20%2F%20Invoice)%3A%20%0A%0AThanks!) |
+| **Enterprise** | **$499 / month** | Regulated orgs & banks | Unlimited seats, air-gapped Docker runner, custom AST rules, SLA | [1-Click Email →](mailto:rajabhaiyarajak2008@gmail.com?subject=%5BKavach%20AI%5D%20Enterprise%20Plan%20Inquiry&body=Hi%20Raja%2C%0A%0AWe%20would%20like%20to%20discuss%20Kavach%20AI%20Enterprise%20for%20our%20organization.%0A%0ACompany%20%2F%20GitHub%20Org%3A%20%0ATeam%20Size%3A%20%0A%0AThanks!) |
 
-> **30-Day VIP Enterprise Pilot (1 Month Free):** Email **[team.kavachai@gmail.com](mailto:team.kavachai@gmail.com?subject=Kavach%20AI%20License%20%2F%2030-Day%20VIP%20Pilot)** with your GitHub org/repo name to receive a signed license key (`KAVACH-...`) within minutes.
+> **30-Day VIP Enterprise Pilot (1 Month Free):** Click any **1-Click Email** link above or email **[rajabhaiyarajak2008@gmail.com](mailto:rajabhaiyarajak2008@gmail.com?subject=Kavach%20AI%20License%20%2F%2030-Day%20VIP%20Pilot)** with your GitHub org/repo name.
 
 Activate anywhere:
 ```bash

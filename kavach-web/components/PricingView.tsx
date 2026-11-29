@@ -1,20 +1,31 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, X, CreditCard, Mail, ShieldCheck, ExternalLink } from "lucide-react";
+import { Check, Mail, ExternalLink } from "lucide-react";
 
-const CHECKOUT_URLS: Record<string, string> = {
-  pro: process.env.NEXT_PUBLIC_CHECKOUT_PRO_URL || "",
-  growth: process.env.NEXT_PUBLIC_CHECKOUT_GROWTH_URL || "",
-  enterprise: process.env.NEXT_PUBLIC_CHECKOUT_ENTERPRISE_URL || "",
-};
+const FOUNDER_EMAIL = "rajabhaiyarajak2008@gmail.com";
 
 export default function PricingView() {
   const [isAnnual, setIsAnnual] = useState(true);
-  const [selectedPlan, setSelectedPlan] = useState<{ name: string; price: string; period?: string } | null>(null);
-  const [buyerEmail, setBuyerEmail] = useState("");
-  const [githubOrg, setGithubOrg] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("Card / UPI / Razorpay Link");
+
+  const buildPlanEmail = (planName: string, price: string, period?: string, useGmailWeb = true) => {
+    const cycle = isAnnual ? "Annual" : "Monthly";
+    const subject = `[Kavach AI] Subscribe to ${planName} (${price}${period || ""})`;
+    const body =
+      `Hi Raja,\n\n` +
+      `I want to get the ${planName} plan (${price}${period || ""}, ${cycle} billing) for Kavach AI.\n\n` +
+      `My Details:\n` +
+      `- Name: \n` +
+      `- Company / Team: \n` +
+      `- GitHub Username / Org: \n` +
+      `- Preferred Payment (UPI / Card / Invoice): \n\n` +
+      `Please share the payment link and license key so we can get started.\n\n` +
+      `Thanks!`;
+    if (useGmailWeb) {
+      return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(FOUNDER_EMAIL)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    }
+    return `mailto:${FOUNDER_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
 
   const plans = [
     {
@@ -151,31 +162,39 @@ export default function PricingView() {
               </div>
             </div>
 
-            <button
-              onClick={() => {
-                if (p.name.includes("Free")) {
-                  window.open("https://github.com/marketplace/actions/kavach-ai-security-inspector", "_blank", "noopener,noreferrer");
-                  return;
-                }
-                const directUrl = p.name.includes("Developer")
-                  ? CHECKOUT_URLS.pro
-                  : p.name.includes("Growth")
-                  ? CHECKOUT_URLS.growth
-                  : CHECKOUT_URLS.enterprise;
-                if (directUrl) {
-                  window.open(directUrl, "_blank", "noopener,noreferrer");
-                } else {
-                  setSelectedPlan({ name: p.name, price: p.price, period: p.period });
-                }
-              }}
-              className={`w-full py-2 rounded-lg text-xs font-semibold transition-all active:scale-[0.98] ${
-                p.featured
-                  ? "bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-sm"
-                  : "bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08]"
-              }`}
-            >
-              {p.name.includes("Free") ? "Install Free on GitHub" : p.buttonText}
-            </button>
+            {p.name.includes("Free") ? (
+              <a
+                href="https://github.com/marketplace/actions/kavach-ai-security-inspector"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2 rounded-lg text-xs font-semibold transition-all active:scale-[0.98] bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08] flex items-center justify-center gap-1.5"
+              >
+                <span>Install Free on GitHub</span>
+                <ExternalLink className="w-3 h-3 text-zinc-400" />
+              </a>
+            ) : (
+              <div className="space-y-1.5">
+                <a
+                  href={buildPlanEmail(p.name, p.price, p.period, true)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`w-full py-2 rounded-lg text-xs font-semibold transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 ${
+                    p.featured
+                      ? "bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-sm"
+                      : "bg-white/[0.04] hover:bg-white/[0.08] text-zinc-200 border border-white/[0.08]"
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>{p.buttonText} (1-Click Email)</span>
+                </a>
+                <a
+                  href={buildPlanEmail(p.name, p.price, p.period, false)}
+                  className="block text-center text-[10px] font-mono text-zinc-500 hover:text-zinc-300 transition-colors"
+                >
+                  or open default mail app (mailto)
+                </a>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -243,96 +262,6 @@ export default function PricingView() {
           </table>
         </div>
       </div>
-
-      {/* Instant Checkout / License Activation Modal */}
-      {selectedPlan && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl bg-[#111114] border border-white/[0.12] p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between">
-              <div>
-                <div className="flex items-center gap-1.5 text-emerald-400 text-[11px] font-mono uppercase tracking-wider">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Instant License & Checkout</span>
-                </div>
-                <h3 className="text-base font-bold text-white mt-0.5">
-                  {selectedPlan.name} — {selectedPlan.price}
-                  <span className="text-xs font-normal text-zinc-400">{selectedPlan.period}</span>
-                </h3>
-              </div>
-              <button
-                onClick={() => setSelectedPlan(null)}
-                className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              Includes <strong className="text-zinc-200">30-Day VIP Enterprise Pilot (1 Month Free)</strong> for teams or immediate signed license issuance (`KAVACH-...`).
-            </p>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-mono text-zinc-400 mb-1">Work / Developer Email</label>
-                <input
-                  type="email"
-                  value={buyerEmail}
-                  onChange={(e) => setBuyerEmail(e.target.value)}
-                  placeholder="cto@company.com"
-                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-xs text-white outline-none focus:border-emerald-500/50"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-mono text-zinc-400 mb-1">GitHub Username / Organization</label>
-                <input
-                  type="text"
-                  value={githubOrg}
-                  onChange={(e) => setGithubOrg(e.target.value)}
-                  placeholder="github.com/your-org"
-                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-xs text-white outline-none focus:border-emerald-500/50"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-mono text-zinc-400 mb-1">Preferred Payment Method</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.1] text-xs text-white outline-none focus:border-emerald-500/50"
-                >
-                  <option value="Card / UPI / Razorpay Link">Card / UPI / Razorpay Link</option>
-                  <option value="International Card (Stripe / Dodo)">International Card (Stripe / Dodo)</option>
-                  <option value="30-Day VIP Free Pilot First">30-Day VIP Free Pilot First</option>
-                  <option value="GST / Wire Invoice">GST / Wire Invoice</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                onClick={() => {
-                  const billingCycle = isAnnual ? "Annual" : "Monthly";
-                  const subject = `[Kavach AI] Activate ${selectedPlan.name} (${selectedPlan.price}${selectedPlan.period || ""}) — ${billingCycle}`;
-                  const body = `Hi Raja,\n\nPlease issue my Kavach AI license key / payment link:\n\nPlan: ${selectedPlan.name} (${selectedPlan.price}${selectedPlan.period || ""}, ${billingCycle})\nWork Email: ${buyerEmail || "(fill here)"}\nGitHub Org/User: ${githubOrg || "(fill here)"}\nPreferred Payment: ${paymentMethod}\n\nThanks!`;
-                  const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=team.kavachai@gmail.com&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-                  window.open(gmailUrl, "_blank", "noopener,noreferrer");
-                }}
-                className="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all"
-              >
-                <CreditCard className="w-3.5 h-3.5" />
-                <span>Request Instant Payment Link & Key (Gmail)</span>
-              </button>
-              <a
-                href={`mailto:team.kavachai@gmail.com?subject=${encodeURIComponent(`[Kavach AI] Activate ${selectedPlan.name}`)}&body=${encodeURIComponent(`Plan: ${selectedPlan.name}\nEmail: ${buyerEmail}\nGitHub Org: ${githubOrg}\nPayment: ${paymentMethod}`)}`}
-                className="w-full py-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-zinc-300 text-xs font-medium flex items-center justify-center gap-1.5 transition-all"
-              >
-                <Mail className="w-3.5 h-3.5" />
-                <span>Open Default Mail App</span>
-                <ExternalLink className="w-3 h-3 text-zinc-500" />
-              </a>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
