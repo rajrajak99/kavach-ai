@@ -86,11 +86,13 @@ def scan_path(
     heal: bool = False,
     test_cmd: str = "pytest",
     as_json: bool = False,
+    as_sarif: bool = False,
     license_key: Optional[str] = None
 ) -> int:
+    quiet_mode = as_json or as_sarif
     is_auth, active_tier, auth_msg = LicenseManager.validate_execution_policy(license_key=license_key)
     if not is_auth:
-        if as_json:
+        if quiet_mode:
             print(json.dumps({
                 "error": "LICENSE_POLICY_VIOLATION",
                 "tier": active_tier.value,
@@ -107,7 +109,7 @@ def scan_path(
 
     path = Path(target_path)
     if not path.exists():
-        if as_json:
+        if quiet_mode:
             print(json.dumps({"error": f"Target path '{target_path}' does not exist."}))
         else:
             print(f"Error: Target path '{target_path}' does not exist.")
@@ -124,7 +126,7 @@ def scan_path(
                 if ext in SUPPORTED_EXTS and not DiffParser.is_noise_file(f):
                     files_to_scan.append(Path(root) / f)
 
-    if not as_json:
+    if not quiet_mode:
         print("\n=======================================================")
         print("  [+] Kavach AI - Autonomous Security Inspector (v1.4.0)")
         print(f"  Plan: {active_tier.value} - {auth_msg}")
@@ -203,12 +205,12 @@ def scan_path(
 
             if current_findings:
                 file_findings_map[file_p] = current_findings
-                if not as_json:
+                if not quiet_mode:
                     print(f"[-] {file_p}: {len(current_findings)} issue(s) detected")
                 for finding in current_findings:
                     total_findings.append((file_p, finding))
                     unified_patches.append(f"# {file_p} line {finding.line_number}: {finding.category}\n{finding.github_suggestion_block}\n")
-                    if not as_json:
+                    if not quiet_mode:
                         cat_safe = safe_str(finding.category)
                         prob_safe = safe_str(finding.problem_code)
                         fix_safe = safe_str(finding.fixed_code)
@@ -237,7 +239,7 @@ def scan_path(
                         working_dir=str(path.parent if path.is_file() else path)
                     )
                     healing_results.append(h_res)
-                    if not as_json:
+                    if not quiet_mode:
                         if h_res.status == "VERIFIED_PASSED":
                             print(f"    [+] [SELF-HEALING] VERIFIED & LOCKED: {h_res.message}")
                         elif "ROLLBACK" in h_res.status:
@@ -245,7 +247,7 @@ def scan_path(
                         print()
 
         except Exception as e:
-            if not as_json:
+            if not quiet_mode:
                 print(f"[!] Error scanning {file_p}: {e}")
 
     cross_file_findings = []
@@ -256,14 +258,14 @@ def scan_path(
             proj_res = proj_scanner.scan_project_directory(str(path))
             cross_file_findings = proj_res.get("cross_file_findings", [])
         except Exception as e:
-            if not as_json:
+            if not quiet_mode:
                 print(f"[!] Warning: Cross-file AST analysis encountered an issue: {e}")
 
         try:
             sca_scanner = SCAScanner()
             sca_findings = sca_scanner.scan_directory(str(path))
         except Exception as e:
-            if not as_json:
+            if not quiet_mode:
                 print(f"[!] Warning: Dependency SCA analysis encountered an issue: {e}")
 
     crit_count = sum(1 for _, f in total_findings if f.severity == 'CRITICAL') + len(cross_file_findings)
@@ -345,6 +347,82 @@ def scan_path(
         print(json.dumps(output_data, indent=2))
         return 0 if (crit_count == 0 and sec_count == 0 and reachable_cves == 0) else 1
 
+    if as_sarif:
+        base_root = path.resolve() if path.is_dir() else path.resolve().parent
+        rules_map: Dict[str, Dict[str, Any]] = {}
+        sarif_results: List[Dict[str, Any]] = []
+
+        def _rel_uri(fp: str) -> str:
+            try:
+                return Path(fp).resolve().relative_to(base_root).as_posix()
+            except Exception:
+                return Path(fp).as_posix()
+
+        for file_p, finding in total_findings:
+            cwe = finding.cwe_id or "KAVACH-SEC"
+            rule_id = f"kavach/{cwe}"
+            if rule_id not in rules_map:
+                rules_map[rule_id] = {
+                    "id": rule_id,
+                    "name": finding.category,
+                    "shortDescription": {"text": finding.category},
+                    "properties": {"tags": ["security", f"external/cwe/{cwe.lower()}"]}
+                }
+            level = "error" if finding.severity in ("CRITICAL", "HIGH", "SECURITY") else "warning"
+            sarif_results.append({
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": f"[{finding.cwe_id or 'SEC'}] {finding.category}: {finding.explanation}"},
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": _rel_uri(str(file_p))},
+                        "region": {"startLine": max(1, int(finding.line_number or 1))}
+                    }
+                }],
+                "properties": {"cwe": cwe, "severity": finding.severity}
+            })
+
+        for cf in cross_file_findings:
+            cwe = cf.cwe_id or "CWE-89"
+            rule_id = f"kavach/{cwe}"
+            if rule_id not in rules_map:
+                rules_map[rule_id] = {
+                    "id": rule_id,
+                    "name": cf.category,
+                    "shortDescription": {"text": cf.category},
+                    "properties": {"tags": ["security", f"external/cwe/{cwe.lower()}"]}
+                }
+            sarif_results.append({
+                "ruleId": rule_id,
+                "level": "error",
+                "message": {"text": f"[{cwe}] {cf.category} (cross-file taint to {cf.sink_function})"},
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": _rel_uri(cf.sink_file)},
+                        "region": {"startLine": max(1, int(cf.sink_line or 1))}
+                    }
+                }],
+                "properties": {"cwe": cwe, "severity": cf.severity}
+            })
+
+        sarif_doc = {
+            "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [{
+                "tool": {
+                    "driver": {
+                        "name": "Kavach AI",
+                        "version": "1.5.0",
+                        "informationUri": "https://github.com/rajrajak99/kavach-ai",
+                        "rules": list(rules_map.values())
+                    }
+                },
+                "results": sarif_results
+            }]
+        }
+        print(json.dumps(sarif_doc, indent=2))
+        return 0 if (crit_count == 0 and sec_count == 0 and reachable_cves == 0) else 1
+
     if cross_file_findings:
         print("\n-------------------------------------------------------")
         print(f"  [!] INTER-PROCEDURAL CROSS-FILE TAINT TRACES ({len(cross_file_findings)})")
@@ -416,6 +494,7 @@ def main():
     p.add_argument("--login", "--activate", dest="login_key", help="Log in and persist your Kavach AI License Key locally")
     p.add_argument("--logout", dest="logout", action="store_true", help="Log out and remove persisted Kavach AI credentials")
     p.add_argument("--json", dest="as_json", action="store_true", help="Output results in JSON format for IDE/CI integrations")
+    p.add_argument("--sarif", dest="as_sarif", action="store_true", help="Output results in SARIF 2.1.0 format for GitHub Code Scanning & benchmarks")
     args = p.parse_args()
 
     if args.logout:
@@ -458,6 +537,7 @@ def main():
         heal=args.heal,
         test_cmd=args.test_cmd,
         as_json=args.as_json,
+        as_sarif=args.as_sarif,
         license_key=effective_license_key
     )
     sys.exit(exit_code)
