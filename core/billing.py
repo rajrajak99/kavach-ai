@@ -27,7 +27,7 @@ class BillingManager:
     inspection, and automated plan activation.
     """
 
-    DEFAULT_INVOICE_EMAIL = os.getenv("KAVACH_BILLING_EMAIL", "billing@kavach.ai")
+    DEFAULT_INVOICE_EMAIL = os.getenv("KAVACH_BILLING_EMAIL", "rajabhaiyarajak2008@gmail.com")
     FOUNDER_BILLING_EMAIL = DEFAULT_INVOICE_EMAIL
 
     @classmethod

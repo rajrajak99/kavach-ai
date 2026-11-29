@@ -2996,8 +2996,12 @@ elif active_tab == "Pricing":
         elif checkout_urls.get("pro"):
             st.link_button(f"Checkout Pro Indie ({pro_price}/mo)", checkout_urls["pro"], type="primary", use_container_width=True)
         else:
-            with st.popover(f"Upgrade Pro Indie ({pro_price}/mo)", use_container_width=True):
-                render_paywall_card(f"Pro Indie ({pro_price}/mo)", tier_needed="PRO")
+            st.link_button(
+                f"Get Pro Indie ({pro_price}/mo — 1-Click Email)",
+                BillingManager.get_gmail_invoice_url(f"Pro Indie ({pro_price}/mo)", billing_cycle),
+                type="primary",
+                use_container_width=True
+            )
 
     # 3. GROWTH TEAM ($99/mo or $990/yr) - 🔥 MOST POPULAR FOR STARTUPS
     with p3:
@@ -3032,8 +3036,12 @@ elif active_tab == "Pricing":
         elif growth_url:
             st.link_button(f"Upgrade Growth Team ({growth_price}/mo)", growth_url, type="primary", use_container_width=True)
         else:
-            with st.popover(f"Upgrade Growth Team ({growth_price}/mo)", use_container_width=True):
-                render_paywall_card(f"Growth Team ({growth_price}/mo)", tier_needed="TEAM")
+            st.link_button(
+                f"Upgrade Growth Team ({growth_price}/mo — 1-Click Email)",
+                BillingManager.get_gmail_invoice_url(f"Growth Team ({growth_price}/mo)", billing_cycle),
+                type="primary",
+                use_container_width=True
+            )
 
     # 4. GLOBAL ENTERPRISE & COMPLIANCE ($499/mo or $4,990/yr)
     with p4:
