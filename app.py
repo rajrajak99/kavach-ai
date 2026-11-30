@@ -2966,24 +2966,24 @@ elif active_tab == "Pricing":
             use_container_width=True
         )
 
-    # 2. PRO INDIE ($29/mo or $290/yr)
+    # 2. DEVELOPER PRO ($1/mo or $10/yr)
     with p2:
         if billing_cycle == "Monthly":
-            pro_price = "$29"
-            pro_sub = "$29 billed monthly • Solo Devs & Small Teams"
+            pro_price = "$1"
+            pro_sub = "$1 billed monthly • Solo Devs & Personal Repos"
         else:
-            pro_price = "$24.16"
-            pro_sub = "$290 billed annually (Save $58) • Solo Devs"
+            pro_price = "$0.83"
+            pro_sub = "$10 billed annually • Solo Devs (Unlimited Private Repos)"
 
         pro_active = "pricing-card-active" if is_pro else ""
         st.markdown(f"""
         <div class="pricing-card {pro_active}">
-            <div class="card-tier-title">Pro Indie</div>
+            <div class="card-tier-title">Developer Pro</div>
             <div class="card-tier-amt">{pro_price}<span style="font-size:14px; color:#667080; font-weight:500;">/mo</span></div>
             <div class="card-tier-sub">{pro_sub}</div>
             <div class="card-features-list">
-                ✓ <b>Up to 3 developers</b><br>
-                ✓ <b>Private repo CI/CD gates</b><br>
+                ✓ <b>Unlimited private repos</b> (1 seat)<br>
+                ✓ <b>Automated PR review & security gate</b><br>
                 ✓ 1-click surgical AST auto-patching<br>
                 ✓ <code>kavach --login</code> CLI sync<br>
                 ✓ Zero false-positive AST taint engine
@@ -2994,13 +2994,17 @@ elif active_tab == "Pricing":
         if is_pro:
             st.button("✓ Active Plan", key="btn_activate_pro", disabled=True, use_container_width=True)
         elif checkout_urls.get("pro"):
-            st.link_button(f"Checkout Pro Indie ({pro_price}/mo)", checkout_urls["pro"], type="primary", use_container_width=True)
+            st.link_button(f"Checkout Developer Pro ({pro_price}/mo)", checkout_urls["pro"], type="primary", use_container_width=True)
         else:
             st.link_button(
-                f"Get Pro Indie ({pro_price}/mo — 1-Click Email)",
-                BillingManager.get_gmail_invoice_url(f"Pro Indie ({pro_price}/mo)", billing_cycle),
+                f"Get Developer Pro ({pro_price}/mo — 1-Click Email)",
+                BillingManager.get_gmail_invoice_url(f"Developer Pro ({pro_price}/mo)", billing_cycle),
                 type="primary",
                 use_container_width=True
+            )
+            st.markdown(
+                f"<div style='text-align:center; margin-top:4px;'><a href='{BillingManager.get_invoice_request_url(f'Developer Pro ({pro_price}/mo)', billing_cycle, use_gmail_web=False)}' style='color:#64748B; font-size:11px; text-decoration:none;'>or open default mail app (mailto)</a></div>",
+                unsafe_allow_html=True
             )
 
     # 3. GROWTH TEAM ($99/mo or $990/yr) - 🔥 MOST POPULAR FOR STARTUPS
@@ -3042,6 +3046,10 @@ elif active_tab == "Pricing":
                 type="primary",
                 use_container_width=True
             )
+            st.markdown(
+                f"<div style='text-align:center; margin-top:4px;'><a href='{BillingManager.get_invoice_request_url(f'Growth Team ({growth_price}/mo)', billing_cycle, use_gmail_web=False)}' style='color:#64748B; font-size:11px; text-decoration:none;'>or open default mail app (mailto)</a></div>",
+                unsafe_allow_html=True
+            )
 
     # 4. GLOBAL ENTERPRISE & COMPLIANCE ($499/mo or $4,990/yr)
     with p4:
@@ -3076,6 +3084,10 @@ elif active_tab == "Pricing":
                 BillingManager.get_gmail_invoice_url("Global Enterprise & Compliance", "Annual ($4,990/yr)"),
                 type="secondary",
                 use_container_width=True
+            )
+            st.markdown(
+                f"<div style='text-align:center; margin-top:4px;'><a href='{BillingManager.get_invoice_request_url('Global Enterprise & Compliance', 'Annual ($4,990/yr)', use_gmail_web=False)}' style='color:#64748B; font-size:11px; text-decoration:none;'>or open default mail app (mailto)</a></div>",
+                unsafe_allow_html=True
             )
 
     # ROI & COMPETITIVE COMPARISON TABLE
