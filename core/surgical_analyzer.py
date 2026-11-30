@@ -323,19 +323,23 @@ class SurgicalAnalyzer:
         arg_node: ast.AST,
         tainted_sql_vars: Dict[str, Any],
         safe_placeholder_vars: Optional[Set[str]] = None,
-        uppercase_constants: Optional[Set[str]] = None
+        uppercase_constants: Optional[Set[str]] = None,
+        sanitized_vars: Optional[Set[str]] = None
     ) -> bool:
         """
         Returns True ONLY if the SQL node is dynamically formatted/interpolated with untrusted input,
         and returns False for static strings, text("SELECT 1"), bound params, module-level uppercase
-        constants (_COLUMNS, TABLE_NAME), and safe placeholder generators (",".join("?" * len(...))).
+        constants (_COLUMNS, TABLE_NAME), safe placeholder generators, and allowlisted/sanitized variables.
         """
         safe_vars = safe_placeholder_vars or set()
         const_vars = uppercase_constants or set()
+        sanitized = sanitized_vars or set()
 
         def _is_safe_var(name: str) -> bool:
             if name in tainted_sql_vars:
                 return False
+            if name in sanitized:
+                return True
             if name in const_vars:
                 return True
             if name in safe_vars:
@@ -347,6 +351,17 @@ class SurgicalAnalyzer:
                 return True
             return False
 
+        def _is_safe_call_expr(cnode: ast.AST) -> bool:
+            if isinstance(cnode, ast.Call) and isinstance(cnode.func, ast.Name):
+                if cnode.func.id in ("str", "int", "float", "repr"):
+                    if cnode.args and isinstance(cnode.args[0], ast.Name) and _is_safe_var(cnode.args[0].id):
+                        return True
+                    if cnode.args and isinstance(cnode.args[0], ast.Constant):
+                        return True
+                    if cnode.args and _is_safe_call_expr(cnode.args[0]):
+                        return True
+            return False
+
         # Unwrap text(...) or select(...) calls or chained ORM methods
         if isinstance(arg_node, ast.Call):
             func_name = None
@@ -356,16 +371,16 @@ class SurgicalAnalyzer:
                 func_name = arg_node.func.attr
             if func_name in ("text", "literal_column", "select"):
                 if arg_node.args:
-                    return self._is_dynamic_sql(arg_node.args[0], tainted_sql_vars, safe_placeholder_vars, uppercase_constants)
+                    return self._is_dynamic_sql(arg_node.args[0], tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized)
             # Chained parameter binding methods (.bindparams, .params, .where, .filter)
             if func_name in ("bindparams", "params", "values", "filter", "where", "filter_by"):
                 # Recursively check the receiver (e.g. text(f"...").bindparams(...))
                 if isinstance(arg_node.func, ast.Attribute):
-                    if self._is_dynamic_sql(arg_node.func.value, tainted_sql_vars, safe_placeholder_vars, uppercase_constants):
+                    if self._is_dynamic_sql(arg_node.func.value, tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized):
                         return True
                 # Also check arguments to where/filter if passed dynamically
                 for a in arg_node.args:
-                    if self._is_dynamic_sql(a, tainted_sql_vars, safe_placeholder_vars, uppercase_constants):
+                    if self._is_dynamic_sql(a, tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized):
                         return True
                 return False
 
@@ -381,7 +396,7 @@ class SurgicalAnalyzer:
         if isinstance(arg_node, ast.Constant):
             return False
 
-        # 3. JoinedStr (f-string): dynamic if ANY FormattedValue is not an uppercase constant or safe placeholder
+        # 3. JoinedStr (f-string): dynamic if ANY FormattedValue is not an uppercase constant, safe placeholder, or sanitized var
         if isinstance(arg_node, ast.JoinedStr):
             for val in arg_node.values:
                 if isinstance(val, ast.FormattedValue):
@@ -389,6 +404,8 @@ class SurgicalAnalyzer:
                     if isinstance(fv, ast.Name) and _is_safe_var(fv.id):
                         continue
                     if isinstance(fv, ast.Constant):
+                        continue
+                    if _is_safe_call_expr(fv):
                         continue
                     if self._is_safe_placeholder_expr(fv, safe_vars):
                         continue
@@ -402,6 +419,8 @@ class SurgicalAnalyzer:
                 if isinstance(bnode, ast.Constant) and isinstance(bnode.value, str):
                     return True
                 if isinstance(bnode, ast.Name) and _is_safe_var(bnode.id):
+                    return True
+                if _is_safe_call_expr(bnode):
                     return True
                 if self._is_safe_placeholder_expr(bnode, safe_vars):
                     return True
@@ -421,6 +440,8 @@ class SurgicalAnalyzer:
                     continue
                 if isinstance(a, ast.Constant):
                     continue
+                if _is_safe_call_expr(a):
+                    continue
                 if self._is_safe_placeholder_expr(a, safe_vars):
                     continue
                 all_safe = False
@@ -431,6 +452,8 @@ class SurgicalAnalyzer:
                     if isinstance(v, ast.Name) and _is_safe_var(v.id):
                         continue
                     if isinstance(v, ast.Constant):
+                        continue
+                    if _is_safe_call_expr(v):
                         continue
                     if self._is_safe_placeholder_expr(v, safe_vars):
                         continue
@@ -451,14 +474,163 @@ class SurgicalAnalyzer:
                                 safely_closed.add(subnode.func.value.id)
         return safely_closed
 
+    def _is_cmd_sanitized(self, node: ast.AST, sanitized_vars: Set[str]) -> bool:
+        """
+        Returns True if the command argument is constructed purely from
+        constants and sanitized/allowlisted variables.
+        """
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in sanitized_vars
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("str", "int", "float", "repr"):
+                return bool(node.args and self._is_cmd_sanitized(node.args[0], sanitized_vars))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self._is_cmd_sanitized(node.left, sanitized_vars) and self._is_cmd_sanitized(node.right, sanitized_vars)
+        if isinstance(node, ast.JoinedStr):
+            for val in node.values:
+                if isinstance(val, ast.FormattedValue):
+                    if not self._is_cmd_sanitized(val.value, sanitized_vars):
+                        return False
+            return True
+        return False
+
+    def _extract_sanitized_vars(self, tree: ast.AST) -> Set[str]:
+        """
+        Scans AST for variables protected by upstream sanitizers, coercions, or allowlist guards:
+        1. int(), float(), round() numeric casts (e.g. _coerced = int(data))
+        2. re.fullmatch() / re.match() allowlist checks with early return/raise
+        3. 'data not in (allowlist)' membership checks with early return/raise
+        4. jsonschema.validate(..., pattern=...) schema validation guards
+        5. Variable aliasing (processed = _coerced or processed = sanitized_var)
+        """
+        sanitized: Set[str] = set()
+
+        def _is_safe_pattern(pattern_str: str) -> bool:
+            dangerous = ("'", '"', ';', '--', '/*', '&', '`', '$(', '${', '\n', '\r', '\x00')
+            return not any(d in pattern_str for d in dangerous)
+
+        for node in ast.walk(tree):
+            # 1. Numeric coercion: x = int(y), x = float(y)
+            if isinstance(node, ast.Assign):
+                target_ids = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+                    if node.value.func.id in ("int", "float", "round"):
+                        for tid in target_ids:
+                            sanitized.add(tid)
+
+            # 2. Guard conditions in If statements with early return or raise:
+            elif isinstance(node, ast.If):
+                has_exit = any(isinstance(s, (ast.Return, ast.Raise)) for s in ast.walk(node))
+                if has_exit:
+                    test = node.test
+                    # Pattern A: if not re.fullmatch(pattern, var) / if not re.match(pattern, var)
+                    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                        operand = test.operand
+                        if isinstance(operand, ast.Call):
+                            func_name = ""
+                            if isinstance(operand.func, ast.Attribute):
+                                func_name = operand.func.attr
+                            elif isinstance(operand.func, ast.Name):
+                                func_name = operand.func.id
+                            if func_name in ("fullmatch", "match", "search") and len(operand.args) >= 2:
+                                pat_arg = operand.args[0]
+                                var_arg = operand.args[1]
+                                pat_str = None
+                                if isinstance(pat_arg, ast.Constant) and isinstance(pat_arg.value, str):
+                                    pat_str = pat_arg.value
+                                if pat_str and _is_safe_pattern(pat_str):
+                                    target_var = None
+                                    if isinstance(var_arg, ast.Name):
+                                        target_var = var_arg.id
+                                    elif isinstance(var_arg, ast.Call) and isinstance(var_arg.func, ast.Name) and var_arg.func.id == "str":
+                                        if var_arg.args and isinstance(var_arg.args[0], ast.Name):
+                                            target_var = var_arg.args[0].id
+                                    if target_var:
+                                        sanitized.add(target_var)
+
+                    # Pattern B: if var not in ('ls', 'cat', 'date', 'whoami') / if not var in (...)
+                    is_not_in = False
+                    cmp_left = None
+                    cmp_right = None
+                    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+                        if isinstance(test.ops[0], ast.NotIn):
+                            is_not_in = True
+                            cmp_left = test.left
+                            cmp_right = test.comparators[0]
+                    elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                        if isinstance(test.operand, ast.Compare) and len(test.operand.ops) == 1:
+                            if isinstance(test.operand.ops[0], ast.In):
+                                is_not_in = True
+                                cmp_left = test.operand.left
+                                cmp_right = test.operand.comparators[0]
+
+                    if is_not_in and cmp_left is not None and cmp_right is not None:
+                        if isinstance(cmp_right, (ast.Tuple, ast.List, ast.Set)):
+                            all_safe_literals = all(
+                                isinstance(elt, ast.Constant) and isinstance(elt.value, str) and _is_safe_pattern(elt.value)
+                                for elt in cmp_right.elts
+                            )
+                            if all_safe_literals:
+                                if isinstance(cmp_left, ast.Name):
+                                    sanitized.add(cmp_left.id)
+                                elif isinstance(cmp_left, ast.Call) and isinstance(cmp_left.func, ast.Name) and cmp_left.func.id == "str":
+                                    if cmp_left.args and isinstance(cmp_left.args[0], ast.Name):
+                                        sanitized.add(cmp_left.args[0].id)
+
+            # 3. Schema validation: jsonschema.validate(var, {'pattern': ...})
+            elif isinstance(node, ast.Try):
+                has_exit = any(
+                    any(isinstance(s, (ast.Return, ast.Raise)) for s in handler.body)
+                    for handler in node.handlers
+                )
+                if has_exit:
+                    for stmt in node.body:
+                        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                            call = stmt.value
+                            is_validate = False
+                            if isinstance(call.func, ast.Attribute) and call.func.attr == "validate":
+                                is_validate = True
+                            if is_validate and len(call.args) >= 2:
+                                var_arg = call.args[0]
+                                schema_arg = call.args[1]
+                                pat_str = None
+                                if isinstance(schema_arg, ast.Dict):
+                                    for k, v in zip(schema_arg.keys, schema_arg.values):
+                                        if isinstance(k, ast.Constant) and k.value == "pattern" and isinstance(v, ast.Constant):
+                                            pat_str = str(v.value)
+                                if pat_str and _is_safe_pattern(pat_str):
+                                    if isinstance(var_arg, ast.Name):
+                                        sanitized.add(var_arg.id)
+                                    elif isinstance(var_arg, ast.Call) and isinstance(var_arg.func, ast.Name) and var_arg.func.id == "str":
+                                        if var_arg.args and isinstance(var_arg.args[0], ast.Name):
+                                            sanitized.add(var_arg.args[0].id)
+
+        # Propagate variable aliases: e.g. processed = data or processed = _coerced
+        for _ in range(2):
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    target_ids = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                    if isinstance(node.value, ast.Name) and node.value.id in sanitized:
+                        for tid in target_ids:
+                            sanitized.add(tid)
+                    elif isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "str":
+                        if node.value.args and isinstance(node.value.args[0], ast.Name) and node.value.args[0].id in sanitized:
+                            for tid in target_ids:
+                                sanitized.add(tid)
+
+        return sanitized
+
     def _analyze_python_ast(
         self,
         full_code: str,
         lines_by_num: Dict[int, str],
         changed_line_nums: Set[int]
-    ) -> Tuple[List[PatchFinding], Set[str], Optional[Dict[str, Any]]]:
+    ) -> Tuple[List[PatchFinding], Set[str], Optional[Dict[str, Any]], Set[int]]:
         ast_findings: List[PatchFinding] = []
         safely_closed_handles: Set[str] = set()
+        sanitized_lines: Set[int] = set()
         syntax_error: Optional[Dict[str, Any]] = None
 
         try:
@@ -475,9 +647,9 @@ class SurgicalAnalyzer:
                         dedented = "\n".join((l[min_indent:] if len(l) >= min_indent else l) for l in full_code.splitlines())
                         tree = ast.parse(dedented)
                     else:
-                        return ast_findings, safely_closed_handles, None
+                        return ast_findings, safely_closed_handles, None, sanitized_lines
                 except Exception:
-                    return ast_findings, safely_closed_handles, None
+                    return ast_findings, safely_closed_handles, None, sanitized_lines
         except SyntaxError as se:
             is_c_cpp = bool(re.search(r'(#include\s*<|\bstd::|\bcout\b|\bprintf\b|\bstrcpy\b|\bgets\b|\bint\s+main\b|\bchar\s*\*)', full_code))
             is_js = bool(re.search(r'(\bfunction\b|\bconst\b|\bvar\b|\blet\b|=>|console\.log\b|\bmodule\.exports\b|\brequire\s*\()', full_code))
@@ -488,11 +660,12 @@ class SurgicalAnalyzer:
                     'msg': str(se.msg) if hasattr(se, 'msg') else str(se),
                     'text': se.text.strip() if getattr(se, 'text', None) else ""
                 }
-            return ast_findings, safely_closed_handles, syntax_error
+            return ast_findings, safely_closed_handles, syntax_error, sanitized_lines
         except Exception:
-            return ast_findings, safely_closed_handles, None
+            return ast_findings, safely_closed_handles, None, sanitized_lines
 
         safely_closed_handles = self._prescan_finally_closes(tree)
+        sanitized_vars = self._extract_sanitized_vars(tree)
         symbol_table: Dict[str, str] = {}
         tainted_sql_vars: Dict[str, Tuple[int, Any, str]] = {}
         uppercase_constants: Set[str] = set()
@@ -567,7 +740,7 @@ class SurgicalAnalyzer:
                     ]
                     combined_sql = " ".join(str_constants)
                     if re.search(r'(?i)\b(SELECT|INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', combined_sql):
-                        if self._is_dynamic_sql(node.value, tainted_sql_vars, safe_placeholder_vars, uppercase_constants):
+                        if self._is_dynamic_sql(node.value, tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized_vars):
                             tainted_sql_vars[target_name] = (node.lineno, node.value, target_name)
 
             # 2. Function Calls: Env Fallbacks & Tainted SQL Sinks
@@ -654,44 +827,47 @@ class SurgicalAnalyzer:
                                     cwe_id="CWE-89",
                                     language="python"
                                 ))
-                        elif node.lineno in changed_line_nums and self._is_dynamic_sql(arg0, tainted_sql_vars, safe_placeholder_vars, uppercase_constants):
-                            # If arg0 is text(...) or select(...), delegate to ORM handlers (Feature 8)
-                            is_text_call = False
-                            if isinstance(arg0, ast.Call):
-                                f_n = None
-                                if isinstance(arg0.func, ast.Name):
-                                    f_n = arg0.func.id
-                                elif isinstance(arg0.func, ast.Attribute):
-                                    f_n = arg0.func.attr
-                                if f_n in ("text", "select"):
-                                    is_text_call = True
+                        elif node.lineno in changed_line_nums:
+                            if self._is_dynamic_sql(arg0, tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized_vars):
+                                # If arg0 is text(...) or select(...), delegate to ORM handlers (Feature 8)
+                                is_text_call = False
+                                if isinstance(arg0, ast.Call):
+                                    f_n = None
+                                    if isinstance(arg0.func, ast.Name):
+                                        f_n = arg0.func.id
+                                    elif isinstance(arg0.func, ast.Attribute):
+                                        f_n = arg0.func.attr
+                                    if f_n in ("text", "select"):
+                                        is_text_call = True
 
-                            if not is_text_call:
-                                arg_constants = [
-                                    sub.value for sub in ast.walk(arg0)
-                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-                                ]
-                                combined_sql = " ".join(arg_constants).strip()
-                                is_health_check = bool(re.search(r'(?i)^\s*SELECT\s+1\s*(?:;|\bAS\b|\bFROM\b)?\s*$', combined_sql))
-                                if not is_health_check and re.search(r'(?i)\b(SELECT|INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', combined_sql):
-                                    line_str = lines_by_num.get(node.lineno, "cursor.execute(...)")
-                                    indent = len(line_str) - len(line_str.lstrip())
-                                    indent_str = " " * indent
-                                    if re.search(r'(?i)\b(ALTER|DROP|CREATE)\b', combined_sql):
-                                        fixed = f'{indent_str}# SECURE DDL: Validate identifier syntax before DDL execution\n{indent_str}# escape_ident = lambda name: f\'"{{name.replace(chr(34), chr(34)*2)}}"\'\n{indent_str}cursor.execute(f"ALTER TABLE {{safe_ident}} ...")'
-                                    else:
-                                        fixed = f'{indent_str}# Safe Parameterized Query (Prevents SQL Injection)\n{indent_str}cursor.execute("SELECT * FROM table WHERE param = ?", (param_value,))'
-                                    ast_findings.append(PatchFinding(
-                                        severity="CRITICAL",
-                                        category="SQL Injection via Dynamic String Formatting",
-                                        line_number=node.lineno,
-                                        problem_code=line_str.strip(),
-                                        fixed_code=fixed.strip(),
-                                        explanation="SQL query constructed with dynamic concatenation/interpolation inside execute(). Use parameterized queries with tuples instead.",
-                                        github_suggestion_block=f"```suggestion\n{fixed}\n```",
-                                        cwe_id="CWE-89",
-                                        language="python"
-                                    ))
+                                if not is_text_call:
+                                    arg_constants = [
+                                        sub.value for sub in ast.walk(arg0)
+                                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                                    ]
+                                    combined_sql = " ".join(arg_constants).strip()
+                                    is_health_check = bool(re.search(r'(?i)^\s*SELECT\s+1\s*(?:;|\bAS\b|\bFROM\b)?\s*$', combined_sql))
+                                    if not is_health_check and re.search(r'(?i)\b(SELECT|INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', combined_sql):
+                                        line_str = lines_by_num.get(node.lineno, "cursor.execute(...)")
+                                        indent = len(line_str) - len(line_str.lstrip())
+                                        indent_str = " " * indent
+                                        if re.search(r'(?i)\b(ALTER|DROP|CREATE)\b', combined_sql):
+                                            fixed = f'{indent_str}# SECURE DDL: Validate identifier syntax before DDL execution\n{indent_str}# escape_ident = lambda name: f\'"{{name.replace(chr(34), chr(34)*2)}}"\'\n{indent_str}cursor.execute(f"ALTER TABLE {{safe_ident}} ...")'
+                                        else:
+                                            fixed = f'{indent_str}# Safe Parameterized Query (Prevents SQL Injection)\n{indent_str}cursor.execute("SELECT * FROM table WHERE param = ?", (param_value,))'
+                                        ast_findings.append(PatchFinding(
+                                            severity="CRITICAL",
+                                            category="SQL Injection via Dynamic String Formatting",
+                                            line_number=node.lineno,
+                                            problem_code=line_str.strip(),
+                                            fixed_code=fixed.strip(),
+                                            explanation="SQL query constructed with dynamic concatenation/interpolation inside execute(). Use parameterized queries with tuples instead.",
+                                            github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                            cwe_id="CWE-89",
+                                            language="python"
+                                        ))
+                            else:
+                                sanitized_lines.add(node.lineno)
 
                 # Feature 4: Insecure PyYAML Deserialization (CWE-502)
                 is_yaml_load = False
@@ -845,7 +1021,7 @@ class SurgicalAnalyzer:
 
                 if is_orm_raw and node.args and node.lineno in changed_line_nums:
                     arg0 = node.args[0]
-                    if self._is_dynamic_sql(arg0, tainted_sql_vars, safe_placeholder_vars, uppercase_constants):
+                    if self._is_dynamic_sql(arg0, tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized_vars):
                         str_consts = [sub.value for sub in ast.walk(arg0) if isinstance(sub, ast.Constant) and isinstance(sub.value, str)]
                         combined = " ".join(str_consts).strip()
                         is_health_check = bool(re.search(r'(?i)^\s*SELECT\s+1\s*(?:;|\bAS\b|\bFROM\b)?\s*$', combined))
@@ -868,6 +1044,8 @@ class SurgicalAnalyzer:
                                 cwe_id="CWE-89",
                                 language="python"
                             ))
+                    else:
+                        sanitized_lines.add(node.lineno)
 
                 # Feature 9: Subprocess Command Injection via shell=True (CWE-78)
                 is_subp = False
@@ -885,23 +1063,26 @@ class SurgicalAnalyzer:
                                 break
 
                     if has_shell_true and cmd_arg is not None:
-                        has_dyn = any(isinstance(sub, (ast.JoinedStr, ast.BinOp, ast.Call, ast.FormattedValue, ast.Name)) for sub in ast.walk(cmd_arg))
-                        if has_dyn:
-                            line_str = lines_by_num.get(node.lineno, "subprocess.run(..., shell=True)")
-                            indent = len(line_str) - len(line_str.lstrip())
-                            indent_str = " " * indent
-                            fixed = f"{indent_str}# Safe Process Execution: shell=False with argument vector\n{indent_str}import shlex\n{indent_str}subprocess.run(shlex.split(safe_command), shell=False, check=True)"
-                            ast_findings.append(PatchFinding(
-                                severity="CRITICAL",
-                                category="Remote Command Injection via subprocess(shell=True)",
-                                line_number=node.lineno,
-                                problem_code=line_str.strip(),
-                                fixed_code=fixed.strip(),
-                                explanation="Executing subprocess with shell=True and dynamic arguments routes commands through the system shell, allowing arbitrary command injection.",
-                                github_suggestion_block=f"```suggestion\n{fixed}\n```",
-                                cwe_id="CWE-78",
-                                language="python"
-                            ))
+                        if self._is_cmd_sanitized(cmd_arg, sanitized_vars):
+                            sanitized_lines.add(node.lineno)
+                        else:
+                            has_dyn = any(isinstance(sub, (ast.JoinedStr, ast.BinOp, ast.Call, ast.FormattedValue, ast.Name)) for sub in ast.walk(cmd_arg))
+                            if has_dyn:
+                                line_str = lines_by_num.get(node.lineno, "subprocess.run(..., shell=True)")
+                                indent = len(line_str) - len(line_str.lstrip())
+                                indent_str = " " * indent
+                                fixed = f"{indent_str}# Safe Process Execution: shell=False with argument vector\n{indent_str}import shlex\n{indent_str}subprocess.run(shlex.split(safe_command), shell=False, check=True)"
+                                ast_findings.append(PatchFinding(
+                                    severity="CRITICAL",
+                                    category="Remote Command Injection via subprocess(shell=True)",
+                                    line_number=node.lineno,
+                                    problem_code=line_str.strip(),
+                                    fixed_code=fixed.strip(),
+                                    explanation="Executing subprocess with shell=True and dynamic arguments routes commands through the system shell, allowing arbitrary command injection.",
+                                    github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                    cwe_id="CWE-78",
+                                    language="python"
+                                ))
 
                 # Feature 10: OS Command Injection via os.system / os.popen (CWE-78)
                 is_os_cmd = False
@@ -912,7 +1093,9 @@ class SurgicalAnalyzer:
                 if is_os_cmd and node.lineno in changed_line_nums and node.args:
                     arg0 = node.args[0]
                     is_pure_static = isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)
-                    if not is_pure_static:
+                    if self._is_cmd_sanitized(arg0, sanitized_vars):
+                        sanitized_lines.add(node.lineno)
+                    elif not is_pure_static:
                         line_str = lines_by_num.get(node.lineno, f"os.{node.func.attr}(...)")
                         indent = len(line_str) - len(line_str.lstrip())
                         indent_str = " " * indent
@@ -929,7 +1112,7 @@ class SurgicalAnalyzer:
                             language="python"
                         ))
 
-        return ast_findings, safely_closed_handles, None
+        return ast_findings, safely_closed_handles, None, sanitized_lines
 
     def analyze_file_diff(self, file_diff: ParsedFileDiff) -> List[PatchFinding]:
         findings: List[PatchFinding] = []
@@ -951,11 +1134,12 @@ class SurgicalAnalyzer:
 
         safely_closed_handles: Set[str] = set()
         ast_flagged_lines: Set[int] = set()
+        sanitized_lines: Set[int] = set()
 
         if lang == "python":
             fname = file_diff.filename_new or file_diff.filename_old
             full_code = None
-            if fname and Path(fname).is_file():
+            if not getattr(file_diff, 'is_raw_snippet', False) and fname and Path(fname).is_file():
                 try:
                     full_code = Path(fname).read_text(encoding="utf-8", errors="ignore")
                 except Exception:
@@ -966,7 +1150,7 @@ class SurgicalAnalyzer:
             if full_code is None:
                 full_code = "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln + 1)])
 
-            ast_findings, safely_closed_handles, syn_err = self._analyze_python_ast(full_code, lines_by_num, changed_line_nums)
+            ast_findings, safely_closed_handles, syn_err, sanitized_lines = self._analyze_python_ast(full_code, lines_by_num, changed_line_nums)
             if syn_err and (is_full_file or len(lines_by_num) >= max_ln):
                 file_diff.syntax_error = syn_err
             findings.extend(ast_findings)
@@ -1207,7 +1391,7 @@ class SurgicalAnalyzer:
                                 break
 
                     # 2. Py SQL Injection
-                    if line_num not in ast_flagged_lines:
+                    if line_num not in ast_flagged_lines and line_num not in sanitized_lines:
                         if not line_str.lstrip().startswith(('fixed =', 'fixed_code =', 'problem_code =', 'line_str =', 'template =', 'code =', '#', '//')):
                             for pat, label, cwe in self.PY_SQLI_PATTERNS:
                                 if re.search(pat, line_str):
@@ -1243,7 +1427,7 @@ class SurgicalAnalyzer:
                                     break
 
                     # 3. Py Command Injection
-                    if line_num not in ast_flagged_lines:
+                    if line_num not in ast_flagged_lines and line_num not in sanitized_lines:
                         if not line_str.lstrip().startswith(('fixed =', 'fixed_code =', 'problem_code =', 'line_str =', 'template =', 'code =', '#', '//')):
                             for pat, label, cwe in self.PY_COMMAND_INJECTION_PATTERNS:
                                 if re.search(pat, line_str):

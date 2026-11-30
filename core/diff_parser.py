@@ -184,9 +184,11 @@ class DiffParser:
                 line_type='+',
                 content=line
             ))
-        return ParsedFileDiff(
+        pfd = ParsedFileDiff(
             filename_old=filename,
             filename_new=filename,
             hunks=[hunk],
             is_noise=is_noise
         )
+        pfd.is_raw_snippet = True
+        return pfd
