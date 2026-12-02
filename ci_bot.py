@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import json
 import argparse
 import subprocess
@@ -32,7 +33,7 @@ IGNORE_DIRS = {
     'scripts', 'marketing', '.user_uploaded', 'brain', '.next', 'out', 'kavach-web',
     '.github'
 }
-SUPPORTED_EXTS = {'.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.c'}
+SUPPORTED_EXTS = {'.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.c', '.go', '.tf'}
 
 BOT_SIGNATURE = "<!-- KAVACH_AI_PR_REVIEW_BOT -->"
 LEGACY_SIGNATURE = "<!-- AUTOPATCH_AI_PR_REVIEW_BOT -->"
@@ -122,7 +123,8 @@ def scan_repository_files(target_dir: Path, extra_ignores: Optional[Set[str]] = 
 def build_github_markdown_report(
     analysis: Dict[str, Any],
     total_files: int,
-    healing_summary: Optional[Dict[str, Any]] = None
+    healing_summary: Optional[Dict[str, Any]] = None,
+    elapsed_ms: Optional[float] = None
 ) -> str:
     findings = analysis['findings']
     metrics = analysis['metrics']
@@ -134,11 +136,13 @@ def build_github_markdown_report(
     else:
         status_badge = "🔴 MERGE BLOCKED" if (crit + sec) > 0 else ("🟡 WARNINGS DETECTED" if perf > 0 else "🟢 CLEAN - READY TO MERGE")
 
+    latency_str = f"`{elapsed_ms:.1f} ms`" if elapsed_ms is not None else "`local AST`"
+
     lines = []
     lines.append(f"{BOT_SIGNATURE}")
     lines.append("## 🛡️ Kavach AI — Pull Request Security & Quality Audit")
     lines.append("")
-    lines.append(f"> **Verdict:** {status_badge} | **Inspection Latency:** `< 0.02s` | **Files Analyzed:** `{total_files}`")
+    lines.append(f"> **Verdict:** {status_badge} | **AST Scan Latency:** {latency_str} | **Files Analyzed:** `{total_files}`")
     lines.append("")
 
     if healing_summary:
@@ -167,10 +171,10 @@ def build_github_markdown_report(
             lines.append("Fix syntax errors before Kavach can perform deterministic security verification.")
         else:
             lines.append("### ✅ All Security Checks Passed")
-            lines.append("No zero-day vulnerabilities, secret leaks, or fatal unhandled exceptions detected in this pull request.")
+            lines.append("No high-signal AST security vulnerabilities, hardcoded secrets, or resource leaks detected in this pull request.")
         lines.append("")
         lines.append("---")
-        lines.append("*Protected by [Kavach AI](https://github.com/rajrajak99/kavach-ai) • [Live Dashboard](https://kavach-ai.streamlit.app)*")
+        lines.append("*Protected by [Kavach AI](https://github.com/rajrajak99/kavach-ai) (Apache-2.0) • [Web Console](https://kavach-security.vercel.app)*")
         return "\n".join(lines)
 
     lines.append("### 🚨 Detected Vulnerabilities & 1-Click Fixes")
@@ -198,20 +202,87 @@ def build_github_markdown_report(
         lines.append("")
 
     lines.append("---")
-    lines.append("*Protected by [Kavach AI](https://github.com/rajrajak99/kavach-ai) — Zero-Noise AST Security & Self-Healing CI Gate*")
+    lines.append("*Protected by [Kavach AI](https://github.com/rajrajak99/kavach-ai) (Apache-2.0) — Local AST Security & CI Patch Gate*")
     return "\n".join(lines)
 
-def post_github_comment(repo_full_name: str, pr_number: int, comment_body: str, token: str):
-    """Post or update Pull Request comment using GitHub REST API."""
-    import urllib.request
-    import urllib.error
-
-    headers = {
+def _github_headers(token: str) -> Dict[str, str]:
+    return {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github.v3+json",
         "Content-Type": "application/json",
         "User-Agent": "Kavach-AI-CI-Bot"
     }
+
+def post_inline_pr_review(
+    repo_full_name: str,
+    pr_number: int,
+    head_sha: str,
+    inline_items: List[Dict[str, Any]],
+    token: str
+) -> None:
+    """Post inline PR review suggestions on diff lines so maintainers get clickable Commit Suggestion buttons."""
+    import urllib.request
+
+    if not head_sha or not inline_items:
+        return
+
+    headers = _github_headers(token)
+    existing_keys: Set[str] = set()
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}/comments",
+            headers=headers
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            for rc in json.loads(resp.read().decode("utf-8")):
+                existing_keys.add(f"{rc.get('path')}:{rc.get('line') or rc.get('original_line')}")
+    except Exception as e:
+        print(f"[*] Note: Could not inspect existing PR review comments: {e}")
+
+    comments_payload = []
+    for item in inline_items[:15]:
+        rel_path = item["path"].replace("\\", "/").lstrip("./")
+        line_num = int(item["line"])
+        if f"{rel_path}:{line_num}" in existing_keys:
+            continue
+        f: PatchFinding = item["finding"]
+        if not (f.fixed_code and f.fixed_code.strip()) or line_num <= 0:
+            continue
+        body = (
+            f"🛡️ **Kavach AI (`{f.cwe_id or 'SECURITY'}`):** {f.category}\n\n"
+            f"{f.explanation}\n\n"
+            f"```suggestion\n{f.fixed_code}\n```"
+        )
+        comments_payload.append({
+            "path": rel_path,
+            "line": line_num,
+            "side": "RIGHT",
+            "body": body,
+        })
+
+    if not comments_payload:
+        return
+
+    review_url = f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}/reviews"
+    payload = json.dumps({
+        "commit_id": head_sha,
+        "event": "COMMENT",
+        "body": f"{BOT_SIGNATURE}\n🛡️ Inline surgical remediation suggestions detected by **Kavach AI**:",
+        "comments": comments_payload,
+    }).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(review_url, data=payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=15):
+            print(f"[+] Posted {len(comments_payload)} inline PR suggestion(s) on PR #{pr_number}")
+    except Exception as e:
+        print(f"[!] Note: Could not post inline PR review (non-fatal): {e}")
+
+def post_github_comment(repo_full_name: str, pr_number: int, comment_body: str, token: str):
+    """Post or update Pull Request comment using GitHub REST API."""
+    import urllib.request
+
+    headers = _github_headers(token)
 
     # 1. Check existing comments to prevent duplicate spam
     list_url = f"https://api.github.com/repos/{repo_full_name}/issues/{pr_number}/comments"
@@ -317,30 +388,50 @@ def main():
         file_diffs = scan_repository_files(target_path, extra_ignores=extra_excludes)
         total_files = len(file_diffs)
 
-    # Step 2: Run surgical analysis
+    # Step 2: Run surgical analysis (measure real latency and collect inline PR review targets)
+    t_scan0 = time.perf_counter()
     analysis = analyzer.generate_pull_request_review(file_diffs)
+    elapsed_ms = (time.perf_counter() - t_scan0) * 1000.0
     findings = analysis['findings']
     metrics = analysis['metrics']
 
-    print(f"\nInspected {total_files} file(s).")
+    by_file: Dict[str, List[PatchFinding]] = {}
+    inline_items: List[Dict[str, Any]] = []
+    if findings:
+        for fd in file_diffs:
+            fname = fd.filename_new or fd.filename_old
+            if not fname:
+                continue
+            f_list = analyzer.analyze_file_diff(fd)
+            if not f_list:
+                continue
+            if Path(fname).exists():
+                by_file[fname] = f_list
+            added_lines = {
+                cl.line_number_new
+                for h in fd.hunks
+                for cl in h.lines
+                if cl.line_type == '+' and cl.line_number_new
+            }
+            for f_obj in f_list:
+                if f_obj.line_number in added_lines:
+                    inline_items.append({
+                        "path": fname,
+                        "line": f_obj.line_number,
+                        "finding": f_obj,
+                    })
+
+    print(f"\nInspected {total_files} file(s) in {elapsed_ms:.1f} ms.")
     print(f"Findings: {metrics['critical']} Critical, {metrics['security']} Security, {metrics['performance']} Performance.\n")
 
     # Step 2.5: Self-Healing Test Verification (if enabled and files exist on disk)
     healing_summary = None
-    if args.heal and findings:
+    if args.heal and by_file:
         try:
             print(f"[+] Running Self-Healing regression verification via '{args.test_cmd}'...")
             healing_runner = SelfHealingTestRunner(default_test_cmd=args.test_cmd)
             passed_count = 0
             tested_count = 0
-
-            by_file: Dict[str, List[PatchFinding]] = {}
-            for fd in file_diffs:
-                fname = fd.filename_new or fd.filename_old
-                if fname and Path(fname).exists():
-                    f_list = analyzer.analyze_file_diff(fd)
-                    if f_list:
-                        by_file[fname] = f_list
 
             for fpath, file_findings in by_file.items():
                 tested_count += 1
@@ -361,7 +452,12 @@ def main():
             print(f"[*] Note: Self-healing test runner encountered notice: {e}")
 
     # Step 3: Generate Markdown report
-    report_md = build_github_markdown_report(analysis, total_files, healing_summary=healing_summary)
+    report_md = build_github_markdown_report(
+        analysis,
+        total_files,
+        healing_summary=healing_summary,
+        elapsed_ms=elapsed_ms
+    )
 
     # Step 4: Write to GITHUB_STEP_SUMMARY if available
     step_summary_path = os.getenv("GITHUB_STEP_SUMMARY")
@@ -373,7 +469,7 @@ def main():
         except Exception as e:
             print(f"[!] Could not write to GITHUB_STEP_SUMMARY: {e}")
 
-    # Step 5: Post PR comment if running inside GitHub Actions PR
+    # Step 5: Post PR summary + inline review suggestions if running inside GitHub Actions PR
     event_path = os.getenv("GITHUB_EVENT_PATH")
     gh_token = os.getenv("GITHUB_TOKEN") or os.getenv("INPUT_GITHUB_TOKEN")
     repo_name = os.getenv("GITHUB_REPOSITORY")
@@ -385,9 +481,12 @@ def main():
             pr_data = event_data.get("pull_request")
             if pr_data:
                 pr_number = pr_data.get("number")
+                head_sha = (pr_data.get("head") or {}).get("sha", "")
                 if pr_number:
                     print(f"[+] Detected Pull Request #{pr_number} on {repo_name}. Posting review comment...")
                     post_github_comment(repo_name, pr_number, report_md, gh_token)
+                    if inline_items and head_sha:
+                        post_inline_pr_review(repo_name, pr_number, head_sha, inline_items, gh_token)
         except Exception as e:
             print(f"[!] Failed to process GitHub event payload: {e}")
 
