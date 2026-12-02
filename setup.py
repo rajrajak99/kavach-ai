@@ -11,7 +11,7 @@ setup(
     long_description_content_type="text/markdown",
     author="Raja Rajak (@rajrajak99)",
     url="https://github.com/rajrajak99/kavach-ai",
-    license="PolyForm-Noncommercial-1.0.0",
+    license="Apache-2.0",
     packages=find_packages(include=["core*", "samples*"]),
     py_modules=["cli", "ci_bot", "kavach_license"],
     python_requires=">=3.9",
@@ -34,7 +34,7 @@ setup(
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Intended Audience :: Developers",
-        "License :: Other/Proprietary License",
+        "License :: OSI Approved :: Apache Software License",
         "Programming Language :: Python :: 3",
         "Topic :: Security",
         "Topic :: Software Development :: Quality Assurance",

@@ -1,3 +1,4 @@
+import os
 import pytest
 from core.diff_parser import DiffParser
 from core.surgical_analyzer import SurgicalAnalyzer
@@ -100,9 +101,25 @@ def run_user(cmd):
     assert len(findings) >= 1
     assert any("shell=True" in f.category for f in findings)
 
-def test_license_manager_tiers():
+def _ensure_test_signing_key(monkeypatch):
+    """Provide an ephemeral Ed25519 keypair in tests when no signing key env var is set."""
+    if os.getenv("KAVACH_MASTER_SIGNING_KEY"):
+        return
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
+    from core.license_manager import LicenseManager
+
+    priv = ed25519.Ed25519PrivateKey.generate()
+    priv_hex = priv.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()).hex()
+    pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    monkeypatch.setenv("KAVACH_MASTER_SIGNING_KEY", priv_hex)
+    monkeypatch.setattr(LicenseManager, "PUBLIC_KEY_HEX", pub_hex)
+
+def test_license_manager_tiers(monkeypatch):
     from core.license_manager import LicenseManager, PlanTier
     from scripts.mint_license import mint_license
+
+    _ensure_test_signing_key(monkeypatch)
     
     # 1. Plaintext strings and forged tokens are strictly rejected
     assert LicenseManager.get_tier_for_key("BUILDER-DEV-1") is None
@@ -157,6 +174,8 @@ def test_license_manager_lemonsqueezy_validation(monkeypatch):
 def test_license_manager_org_abuse_prevention(monkeypatch):
     from core.license_manager import LicenseManager, PlanTier
     from scripts.mint_license import mint_license
+
+    _ensure_test_signing_key(monkeypatch)
     
     # Mock GitHub Organization context
     monkeypatch.setattr(
@@ -266,6 +285,7 @@ def test_cli_license_gating(monkeypatch, tmp_path):
     )
 
     from scripts.mint_license import mint_license
+    _ensure_test_signing_key(monkeypatch)
     pro_token = mint_license(tier="pro", subject="developer", days=30)
     team_token = mint_license(tier="team", subject="mega-corp", days=30)
 

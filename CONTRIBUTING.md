@@ -27,13 +27,13 @@ We are committed to providing a welcoming, productive, and harassment-free exper
    ```bash
    pytest -o pythonpath=. tests/
    ```
-   *All 128 tests must pass before opening a PR.*
+   *All unit tests in `tests/` must pass before opening a PR.*
 
 ---
 
 ## How to Add a New AST Security Rule in 5 Minutes
 
-Kavach AI uses deterministic Python Abstract Syntax Tree (AST) pattern matching with 0% false positives.
+Kavach AI uses deterministic Abstract Syntax Tree (AST) and pattern matching focused on high-signal vulnerabilities.
 
 To add a new rule:
 1. Open `core/surgical_analyzer.py`.

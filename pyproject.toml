@@ -8,7 +8,7 @@ version = "1.4.1"
 description = "Autonomous Zero-Noise Code Security Inspector & 1-Click Surgical Patcher"
 readme = "README.md"
 requires-python = ">=3.9"
-license = {text = "PolyForm-Noncommercial-1.0.0"}
+license = {text = "Apache-2.0"}
 authors = [
     {name = "Raja Rajak (@rajrajak99)", email = "rajabhaiyarajak2008@gmail.com"}
 ]
@@ -16,7 +16,7 @@ keywords = ["security", "code-review", "git", "diff", "cwe", "ast", "cli", "devs
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
-    "License :: Other/Proprietary License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance"

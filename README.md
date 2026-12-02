@@ -1,81 +1,107 @@
 <p align="center">
-  <img src="assets/logo.png" width="120" height="120" alt="Kavach AI Logo" style="border-radius:20px; box-shadow: 0 0 25px rgba(0,229,255,0.4);" />
+  <img src="assets/logo.png" width="120" height="120" alt="Kavach AI Logo" style="border-radius:20px;" />
 </p>
 
 # 🛡️ Kavach AI
 
-> **Autonomous High-Precision Code Armor & 1-Click Surgical Patcher**
+> **Local-first AST static security scanner & unified `.patch` generator for CI/CD and terminal workflows.**
 
 [![GitHub Stars](https://img.shields.io/github/stars/rajrajak99/kavach-ai?style=social)](https://github.com/rajrajak99/kavach-ai/stargazers)
-[![Release: v1.5.0](https://img.shields.io/github/v/release/rajrajak99/kavach-ai?color=purple)](https://github.com/rajrajak99/kavach-ai/releases)
+[![Release](https://img.shields.io/github/v/release/rajrajak99/kavach-ai?color=purple)](https://github.com/rajrajak99/kavach-ai/releases)
 [![CI Status](https://github.com/rajrajak99/kavach-ai/actions/workflows/kavach.yml/badge.svg)](https://github.com/rajrajak99/kavach-ai/actions)
-[![Tests: 128/128 Passing](https://img.shields.io/badge/Tests-128%2F128%20Passing-brightgreen.svg)](tests/)
-[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-blue.svg)](LICENSE)
+[![Tests: 123/123 Passing](https://img.shields.io/badge/Tests-123%2F123%20Passing-brightgreen.svg)](tests/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://python.org)
-[![False Positives: 0.0%](https://img.shields.io/badge/False%20Positives-0.0%25%20(Zero%20Noise)-gold.svg)](#)
-[![AST Speed: Sub-16ms](https://img.shields.io/badge/AST%20Speed-Sub--16ms-blueviolet.svg)](#-105k-loc-enterprise-benchmark)
-[![Compliance: SOC 2 Ready](https://img.shields.io/badge/Compliance-SOC%202%20Ready-success.svg)](#-enterprise-trust--zero-data-retention-soc-2-ready)
 [![Web Console](https://img.shields.io/badge/Web%20Console-Live%20(Next.js)-brightgreen.svg)](https://kavach-security.vercel.app)
 [![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-Install%20Kavach%20AI-purple?logo=github)](https://github.com/marketplace/actions/kavach-ai-security-inspector)
 
-Kavach AI is an autonomous, high-speed static security inspector and surgical code repair engine. Operating like an impenetrable armor across your **GitHub Pull Requests (CI/CD)**, local CLI, VS Code editor, and Web Console, it eliminates critical security hazards (CWE-89 SQLi, CWE-798 Secret Leaks, CWE-120 Buffer Overflows) and generates **1-click ready-to-merge patches** with zero-regression self-healing verification.
+Kavach AI is an Apache-2.0 static security inspector and remediation helper for **local CLI workflows, GitHub Pull Requests, and SARIF code scanning**. It targets high-signal security bugs—SQL injection (`CWE-89`), hardcoded secrets (`CWE-798`), OS command injection (`CWE-78`), unsafe C/C++ memory operations (`CWE-120`, `CWE-134`), and file descriptor leaks (`CWE-775`)—and emits reviewable `.patch` diffs (`git apply autopatch.patch`) or inline GitHub PR suggestions.
+
+---
+
+## ⚡ Try It Locally in 30 Seconds
 
 ```bash
-$ kavach scan --diff HEAD~1
-🔍 [AST Engine] Inspecting PR unified diff (14 files)...
-⚡ [Benchmark] AST differential analysis completed in 14.8ms
-🚨 [Vulnerability Detected] CWE-89: SQL Injection in api/v1/auth.py:42
-   Sink: cursor.execute(f"SELECT * FROM users WHERE email = '{email}'")
-🩹 [Self-Healing] Generating surgical parameterized patch...
-✅ [Patch Verified] 128/128 tests passed. Zero regressions detected.
-🚀 [PR Review Posted] 1-Click ready-to-merge GitHub suggestion emitted!
+git clone https://github.com/rajrajak99/kavach-ai.git
+cd kavach-ai
+pip install -e .
+
+# Run on the bundled intentionally-vulnerable sample
+python cli.py samples/enterprise_vulnerable_system.py
+```
+
+### Real CLI Output (`samples/enterprise_vulnerable_system.py`)
+
+```text
+=======================================================
+  [+] Kavach AI - Autonomous Security Inspector (v1.4.0)
+  Plan: FREE - Authorized under FREE Tier (Unlimited Public Repositories).
+=======================================================
+Target: .../kavach-ai/samples/enterprise_vulnerable_system.py
+Files to inspect: 1
+
+[-] samples\enterprise_vulnerable_system.py: 9 issue(s) detected
+    Line 43 [CRITICAL] Obfuscated GitHub Token via String Concatenation (CWE-798)
+      Current: github_backup_pat = _part_a + _part_b
+      Fix:     github_backup_pat = os.environ.get("GITHUB_BACKUP_PAT", "")
+
+    Line 109 [CRITICAL] SQL Injection via Dynamic String Formatting (CWE-89)
+      Current: cursor.execute(f"SELECT * FROM users WHERE username = '{username}' AND password_hash = '{password_hash}'")
+      Fix:     # Safe Parameterized Query (Prevents SQL Injection)
+        cursor.execute("SELECT * FROM table WHERE param = ?", (param_value,))
+
+    Line 130 [CRITICAL] Variable-Aliased Indirect SQL Injection (Taint Flow) (CWE-89)
+      Current: cursor.execute(query_stmt)
+      Fix:     # Safe Parameterized Query (Prevents Indirect SQL Injection)
+        cursor.execute("SELECT ... WHERE param = ?", (param_value,))
+...
+-------------------------------------------------------
+SUMMARY: 9 Total Issues Detected across 1 files.
+  Critical Crashes:      7
+  Security Hazards:      1
+  Performance Leaks:     1
+
+[+] Unified patch exported to: autopatch.patch
+    Apply locally with: git apply autopatch.patch
+=======================================================
+
+Status: FAILED (Merge Blocked due to Critical/Security hazards or Reachable CVEs)
 ```
 
 ---
 
-## ⚡ Core Philosophy: Zero-Noise Precision
+## 🔍 Design Philosophy & Honest Tradeoffs
 
-Most static code scanners overwhelm developers with hundreds of stylistic warnings (missing docstrings, trailing whitespace). Developers end up ignoring them.
-
-Kavach AI operates on a **strict zero-noise policy**:
-1. **Ignores Noise:** Lockfiles (`package-lock.json`, `poetry.lock`), minified bundles, images, and formatting diffs are discarded automatically.
-2. **Flags Real Hazards Only:**
-   - 🛡️ **Hardcoded Credentials & Tokens (CWE-798):** AWS keys, GitHub PATs, OpenAI/Stripe secret keys in Python and JavaScript.
-   - 🛡️ **Raw SQL Injections (CWE-89):** Raw string interpolation inside queries.
-   - 🛡️ **Arbitrary OS Command Injection (CWE-78):** Untrusted shell inputs via `os.system` / `child_process.exec`.
-   - 🔴 **Fatal Runtime Exceptions (CWE-369, CWE-95):** ZeroDivisionError crashes, dynamic `eval()` execution.
-   - ⚡ **Resource Descriptors Leaks (CWE-775):** Unmanaged `open()` handles missing `with` context managers.
-3. **Generates Instant Patches:** Kavach AI outputs native GitHub markdown ` ```suggestion ` blocks that team leads can merge in 1 click right inside the GitHub UI.
+- **High-Signal AST & Taint Checks (Low Noise):** Focuses on explicit dangerous sinks (raw SQL formatting/concatenation, variable-aliased SQL taint flow, `os.system`, `subprocess(..., shell=True)`, `eval`, `strcpy`, unclosed `open()`, and structured API secrets) instead of noisy style/formatting warnings.
+- **Local Static Analysis First:** AST and regex analysis run locally inside your terminal or CI runner without sending your source code to external LLM APIs. *(Optional dependency advisory or commercial license checks only contact endpoints when those workflows run.)*
+- **Reviewable Remediations & Test Gating:** Exports standard unified diffs (`--patch`), machine-readable `--json` / `--sarif` (SARIF 2.1.0), and supports `--heal` to validate patches against your local `--test-cmd` (e.g. `pytest`) with rollback on failure.
+- **Honest Scope:** Like any static analyzer, Kavach AI can have false negatives on complex cross-service dataflows or false positives on unusual constructs outside its AST ruleset. Generated patches are templates/suggestions—always review diffs and run your test suite before merging.
 
 ---
 
-## 🔒 Enterprise Trust & Zero Data Retention (SOC 2 Ready)
+## 📊 Reproducible Local Benchmark
 
-For high-growth startups and enterprise teams, **code privacy is non-negotiable**:
-- **100% Offline & In-Memory AST Engine:** Zero code, snippets, or metadata are ever uploaded to any 3rd party cloud or LLM vendor.
-- **Air-Gapped & Self-Hosted Ready:** Runs inside your own GitHub runner, VPC, or local developer workstation.
-- **SOC 2 & ISO 27001 Compliance Enabler:** Guarantees deterministic static checks before code reaches production branches without third-party data processing agreements (DPAs).
+No synthetic marketing claims—run the bundled benchmark directly on your own hardware:
 
----
+```bash
+python scripts/benchmark_local.py
+```
 
-## ⚡ 105k LOC Enterprise Benchmark
+Measured locally on Windows 11 (`python scripts/benchmark_local.py`):
 
-Tested on an enterprise codebase consisting of **105,024 lines of Python code** across 100 enterprise modules:
+| Target | Files | Lines (LOC) | Pure AST Time | End-to-End CLI Wall Time | Findings |
+|---|---|---|---|---|---|
+| `samples/enterprise_vulnerable_system.py` | 1 | 1,510 | 269.5 ms (~5.6k LOC/s) | 1.067 s (exit `1`) | 9 issues detected |
+| `samples/test_network.cpp` | 1 | 24 | — | 0.579 s (exit `1`) | 4 issues detected |
+| `core/` (Kavach AI's own core modules) | 21 | 5,530 | 1,124.1 ms (~4.9k LOC/s) | 2.568 s (exit `0`) | 0 findings (`PASSED`) |
 
-| Metric | Kavach AI (v1.5.0) | Traditional Scanners (Bandit / Flake8) | Cloud SAST (Snyk / SonarQube) |
-|---|---|---|---|
-| **Scan Duration (105k LOC)** | **46.7 seconds** | 12.4 seconds | 3+ minutes (cloud queue) |
-| **Throughput** | **2,249 LOC / second** | ~8,000 LOC/sec (Regex only) | Cloud-limited |
-| **Peak Engine RAM** | **6.50 MB** | 45 MB | Cloud infrastructure |
-| **False Positive Rate** | **0.0% (Zero Noise)** | 28% – 35% false alarms | 15% – 25% |
-| **1-Click Auto-Remediation** | **YES (Surgical AST Patches)** | NO (Only error logs) | NO (Manual dev work) |
-| **Cloud Dependency** | **ZERO (100% Offline)** | Local | Mandatory Cloud Upload |
+*Timings vary by CPU speed, filesystem cache, and Python startup overhead.*
 
 ---
 
-## 🤖 GitHub Action Setup (Automated PR Reviews)
+## 🤖 GitHub Action Setup (PR Review Bot)
 
-Add Kavach AI to any GitHub repository in **30 seconds** by creating `.github/workflows/kavach.yml`:
+Add Kavach AI to `.github/workflows/kavach.yml`:
 
 ```yaml
 name: Kavach AI Security Review
@@ -106,170 +132,98 @@ jobs:
           python-version: '3.11'
 
       - name: Run Kavach AI Security Gate
-        uses: rajrajak99/kavach-ai@v1.5.0
+        uses: rajrajak99/kavach-ai@main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: 'CRITICAL'
           heal: 'true'
 ```
 
-### What Happens When a PR is Opened:
-1. **Inspects Changeset in < 0.05s** without external network latency.
-2. **Posts an Official PR Review Comment** with exact line numbers and 1-click GitHub commit suggestions.
-3. **Populates the GitHub Step Summary** with executive metrics and CWE classifications.
-4. **Fails the CI status check** to block merging if Critical vulnerabilities are detected.
+### What the CI Bot Does on Pull Requests:
+1. Parses changed git diff hunks and filters lockfiles/minified build artifacts.
+2. Posts PR review comments with line numbers and GitHub suggestion blocks.
+3. Fails the check when issues meet `--fail-on` severity (`CRITICAL` / `SECURITY` / etc.).
 
 ---
 
-## 🏗️ System Architecture
+## 🧰 CLI Reference & Local Workstation
 
-```
-                  ┌───────────────────────────────┐
-                  │   Incoming Git Pull Request   │
-                  │   (git diff main...feature)   │
-                  └───────────────┬───────────────┘
-                                  │
-                                  ▼
-                  ┌───────────────────────────────┐
-                  │    DiffParser (Zero-Noise)    │
-                  │   - Filters lockfiles/assets  │
-                  │   - Extracts modified hunks   │
-                  └───────────────┬───────────────┘
-                                  │
-                                  ▼
-                  ┌───────────────────────────────┐
-                  │       Surgical Analyzer       │
-                  │   - Python & JS/TS Parsers    │
-                  │   - CWE-798 Credential Leaks  │
-                  │   - CWE-89 SQL Injections     │
-                  │   - CWE-78 Command Injections │
-                  │   - CWE-775 Descriptor Leaks  │
-                  └───────────────┬───────────────┘
-                                  │
-                                  ▼
-                  ┌───────────────────────────────┐
-                  │     1-Click Patch Engine      │
-                  │   - GitHub suggestion blocks  │
-                  │   - PR Commenter Bot (CI/CD)  │
-                  │   - Standalone .patch export  │
-                  └───────────────────────────────┘
-```
-
----
-
-## 🚀 Quickstart & Usage
-
-### 1. Installation
-Clone the repository and install requirements:
 ```bash
-git clone https://github.com/rajrajak99/kavach-ai.git
-cd kavach-ai
-pip install -r requirements.txt
-```
+# Scan a directory or file and write autopatch.patch
+python cli.py ./path/to/repo --patch kavach.patch
 
-### 2. Standalone Terminal CLI (Scan 10,000+ Files Locally)
-```bash
-# Scan a directory and generate unified .patch
-python cli.py ./my-project --patch kavach.patch
+# Emit JSON or SARIF 2.1.0 for CI / GitHub Code Scanning
+python cli.py ./path/to/repo --json
+python cli.py ./path/to/repo --sarif > kavach.sarif
 
-# Apply patch directly via git
-git apply kavach.patch
-```
+# Include threat context or run test-gated self-healing
+python cli.py ./path/to/repo --explain
+python cli.py ./path/to/repo --heal --test-cmd "pytest"
 
-### 3. Launch Local Review Workstation (Raycast / Linear Dark UI)
-```bash
+# Optional: Launch the local Streamlit review UI
+pip install -e ".[ui]"
 streamlit run app.py
 ```
-Open `http://localhost:8502` in your browser.
 
-### 4. Run Automated Unit Tests
-```bash
-pytest -o pythonpath=. tests/
-```
+---
+
+## 🛡️ Supported CWE Matrix
+
+| CWE ID | Vulnerability Class | Languages | Remediation Pattern |
+|---|---|---|---|
+| **CWE-798** | Hardcoded Credentials & Tokens | Python, JS/TS, C/C++ | Replace literals with `os.environ.get(...)` / `std::getenv(...)` |
+| **CWE-89** | SQL Injection (direct & variable-aliased) | Python, JS/TS | Convert to parameterized query placeholders |
+| **CWE-78** | OS Command Injection (`os.system`, `shell=True`, `system()`) | Python, JS/TS, C/C++ | Replace shell strings with argument arrays / `shell=False` |
+| **CWE-95** | Dynamic Code Execution (`eval`) | JS/TS | Replace with `JSON.parse` / safe alternatives |
+| **CWE-120 / CWE-134** | Unbounded Copy (`strcpy`) & Format Strings (`printf`) | C/C++ | Bounded `strncpy` with null-termination / explicit `"%s"` |
+| **CWE-775** | Unmanaged File Descriptor (`open()` leak) | Python | Wrap in `with open(...)` context manager |
+| **CWE-369** | Unchecked Division by Zero | Python | Guard divisor before division |
+
+*(Additional polyglot scanners for Go and Terraform live in [`core/polyglot/`](core/polyglot/).)*
 
 ---
 
 ## 📂 Project Structure
 
-```
+```text
 kavach-ai/
-├── action.yml                  # GitHub Action specification (Composite)
-├── ci_bot.py                   # Automated CI/CD PR Reviewer & Commenter
-├── cli.py                      # Standalone high-speed Terminal CLI scanner
-├── app.py                      # Luxury Raycast/Linear Dark review workstation
+├── action.yml                      # Composite GitHub Action definition
+├── ci_bot.py                       # PR diff scanner & GitHub PR comment bot
+├── cli.py                          # Terminal CLI scanner (--json, --sarif, --patch, --heal)
+├── app.py                          # Optional Streamlit local UI
 ├── core/
-│   ├── __init__.py
-│   ├── diff_parser.py          # Unified Git diff & hunk pre-filtering
-│   ├── surgical_analyzer.py    # Zero-noise CWE & bug detection engine
-│   └── patch_validator.py      # Syntax and indentation patch validator
+│   ├── diff_parser.py              # Unified git diff & hunk parser + noise filtering
+│   ├── surgical_analyzer.py        # AST + taint analyzer and patch synthesis
+│   ├── polyglot/                   # Go, TypeScript/JS, and Terraform scanners
+│   ├── sca_scanner.py              # Reachable dependency CVE analysis
+│   ├── self_healing.py             # Test-gated patch verification & rollback
+│   └── patch_validator.py          # Syntax and indentation validation
 ├── samples/
-│   ├── __init__.py
-│   └── vulnerable_samples.py   # Multi-language test scenarios (Python + Node.js)
-├── tests/
-│   ├── __init__.py
-│   └── test_autopatch.py       # Comprehensive pytest test suite (128/128 passing)
-├── .github/
-│   └── workflows/
-│       └── kavach.yml          # Production CI workflow configuration
-├── .streamlit/
-│   └── config.toml             # Raycast/Linear Obsidian theme configuration
-├── requirements.txt            # Minimal production dependencies
-├── LICENSE                     # PolyForm Noncommercial 1.0.0
-└── README.md                   # Technical documentation
+│   ├── enterprise_vulnerable_system.py
+│   ├── test_network.cpp
+│   └── vulnerable_samples.py
+├── scripts/
+│   └── benchmark_local.py          # Reproducible local AST & CLI benchmark
+├── tests/                          # Pytest test suite (123 tests)
+├── pyproject.toml
+├── setup.py
+└── LICENSE                         # Apache License 2.0
 ```
 
 ---
 
-## 🛡️ Supported CWE Vulnerability Matrix
+## 🧪 Running Tests
 
-| CWE ID | Vulnerability Class | Language | Severity | Kavach AI Remediation |
-|---|---|---|---|---|
-| **CWE-798** | Hardcoded Credentials & Tokens | Python / JS | Critical | Moves secrets to environment variables |
-| **CWE-89** | SQL Injection (Raw formatting) | Python / JS | Critical | Converts to parameterized queries |
-| **CWE-78** | OS Command Injection | Python / JS | High | Converts string interpolation to discrete arrays |
-| **CWE-95** | Arbitrary Code Execution (`eval`) | JavaScript | Critical | Replaces with strict JSON parser |
-| **CWE-775** | Unmanaged Resource Descriptor | Python | Medium | Enforces `with open(...)` context manager |
-| **CWE-369** | Unchecked Zero Division | Python | High | Inserts defensive conditional guard |
-
----
-
----
-
-## ⭐ Why Star Kavach AI?
-
-- **Sub-16ms AST Scanning**: Fastest static analysis engine in its class, running entirely inside your CI runner.
-- **Zero False Positives**: No noisy stylistic lints or formatting complaints. Only actionable CWE vulnerabilities.
-- **1-Click Surgical Patches**: Auto-generates native GitHub commit suggestions so maintainers can fix vulnerabilities directly from the PR interface.
-- **100% Offline & Private**: Zero code leaves your infrastructure. Full SOC 2 & ISO 27001 peace of mind.
-
-If you find Kavach AI helpful, please consider **giving it a star on GitHub!** It helps more open-source maintainers eliminate security debt.
-
----
-
-## 💳 Pricing
-
-| Plan | Price | Who It's For | Included | Get Started |
-|---|---|---|---|---|
-| **Free Community** | **$0 / forever** | Public & Open-Source repos | Unlimited public PR scans, CLI, sub-16ms AST gate | [Install Action →](https://github.com/marketplace/actions/kavach-ai-security-inspector) |
-| **Developer Pro** | **$1 / month** *(or $10/yr)* | Solo indie devs (private repos) | Unlimited private repos (1 seat), PR suggestion bot, VS Code quick-fixes | [1-Click Email →](mailto:rajabhaiyarajak2008@gmail.com?subject=%5BKavach%20AI%5D%20Subscribe%20to%20Developer%20Pro%20(%241%2Fmo)&body=Hi%20Raja%2C%0A%0AI%20want%20to%20get%20the%20Developer%20Pro%20plan%20(%241%2Fmo%20or%20%2410%2Fyr).%0A%0AGitHub%20Username%3A%20%0APreferred%20Payment%20(UPI%20%2F%20Card)%3A%20%0A%0AThanks!) |
-| **Growth Team** | **$99 / month** *(or $990/yr)* | Seed / Series A teams (up to 15 devs) | Zero per-seat tax, automated PR blocker, SOC 2 / ISO 27001 reports, 30-Day VIP Pilot (Free) | [1-Click Email →](mailto:rajabhaiyarajak2008@gmail.com?subject=%5BKavach%20AI%5D%20Subscribe%20to%20Growth%20Team%20(%2499%2Fmo)&body=Hi%20Raja%2C%0A%0AI%20want%20to%20activate%20Growth%20Team%20(%2499%2Fmo%20%2B%2030-Day%20VIP%20Pilot).%0A%0ACompany%20%2F%20GitHub%20Org%3A%20%0APreferred%20Payment%20(UPI%20%2F%20Card%20%2F%20Invoice)%3A%20%0A%0AThanks!) |
-| **Enterprise** | **$499 / month** | Regulated orgs & banks | Unlimited seats, air-gapped Docker runner, custom AST rules, SLA | [1-Click Email →](mailto:rajabhaiyarajak2008@gmail.com?subject=%5BKavach%20AI%5D%20Enterprise%20Plan%20Inquiry&body=Hi%20Raja%2C%0A%0AWe%20would%20like%20to%20discuss%20Kavach%20AI%20Enterprise%20for%20our%20organization.%0A%0ACompany%20%2F%20GitHub%20Org%3A%20%0ATeam%20Size%3A%20%0A%0AThanks!) |
-
-> **30-Day VIP Enterprise Pilot (1 Month Free):** Click any **1-Click Email** link above or email **[rajabhaiyarajak2008@gmail.com](mailto:rajabhaiyarajak2008@gmail.com?subject=Kavach%20AI%20License%20%2F%2030-Day%20VIP%20Pilot)** with your GitHub org/repo name.
-
-Activate anywhere:
 ```bash
-kavach --login <YOUR_LICENSE_KEY>
-# Or set GitHub Secret: KAVACH_LICENSE_KEY
+pip install -r requirements.txt pytest
+pytest -o pythonpath=. tests/
 ```
 
 ---
-## 📄 License & Commercial Rights
 
-Kavach AI is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
+## 📄 License & Open-Core Model
 
-- **Free for Community**: Free forever for individuals, students, open-source projects, and noncommercial research.
-- **Commercial Restrictions**: Commercial deployment, SaaS hosting, or commercial redistribution is strictly prohibited without a commercial license.
-- **Enterprise & Commercial Licensing**: For commercial use or organization subscriptions, contact **Raja Rajak** (`rajabhaiyarajak2008@gmail.com`).
+- **Source Code License:** **[Apache License 2.0](LICENSE)** — free to use, inspect, modify, self-host, and run locally (`kavach .`) or on public/open-source repositories.
+- **Commercial Support / Managed Org Policy:** Optional `KAVACH_LICENSE_KEY` enforcement hooks exist in `kavach_license.py` for managed private organization CI policies and enterprise support. For custom AST rulesets, team rollouts, or enterprise pilots, contact **Raja Rajak** (`rajabhaiyarajak2008@gmail.com`).
 
-Copyright (c) 2026 **[Raja Rajak (@rajrajak99)](https://github.com/rajrajak99)**. All rights reserved.
+Copyright © 2026 **[Raja Rajak (@rajrajak99)](https://github.com/rajrajak99)**. Licensed under the Apache License, Version 2.0.
