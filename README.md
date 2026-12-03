@@ -9,7 +9,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/rajrajak99/kavach-ai?style=social)](https://github.com/rajrajak99/kavach-ai/stargazers)
 [![Release](https://img.shields.io/github/v/release/rajrajak99/kavach-ai?color=purple)](https://github.com/rajrajak99/kavach-ai/releases)
 [![CI Status](https://github.com/rajrajak99/kavach-ai/actions/workflows/kavach.yml/badge.svg)](https://github.com/rajrajak99/kavach-ai/actions)
-[![Tests: 123/123 Passing](https://img.shields.io/badge/Tests-123%2F123%20Passing-brightgreen.svg)](tests/)
+[![Tests: 135/135 Passing](https://img.shields.io/badge/Tests-135%2F135%20Passing-brightgreen.svg)](tests/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://python.org)
 [![Web Console](https://img.shields.io/badge/Web%20Console-Live%20(Next.js)-brightgreen.svg)](https://kavach-security.vercel.app)
@@ -141,8 +141,25 @@ jobs:
 
 ### What the CI Bot Does on Pull Requests:
 1. Parses changed git diff hunks and filters lockfiles/minified build artifacts.
-2. Posts PR review comments with line numbers and GitHub suggestion blocks.
-3. Fails the check when issues meet `--fail-on` severity (`CRITICAL` / `SECURITY` / etc.).
+2. Posts PR summary audit tables and clickable inline GitHub `suggestion` review comments directly on vulnerable lines (`CWE-89`, `CWE-798`, `CWE-78`, etc.).
+3. Fails the check when issues meet `--fail-on` severity (`CRITICAL` / `HIGH` / `ALL`).
+
+### Live Pull Request Screenshots (Public GitHub Proof)
+
+- **Blocked Demo PR (`CWE-89` SQLi + `CWE-798` Hardcoded Secret + 1-Click Inline Suggestions):** [`rajrajak99/kavach-ai#2`](https://github.com/rajrajak99/kavach-ai/pull/2) (`3.3 ms` AST latency)
+- **Clean Python FastAPI Audit (`199 files` in `843.5 ms`):** [`rajrajak99/fastapi-ecommerce#1`](https://github.com/rajrajak99/fastapi-ecommerce/pull/1)
+- **Clean Node/Express JS Audit (`32 files` in `16.2 ms`):** [`rajrajak99/ecommerce-backend-api#1`](https://github.com/rajrajak99/ecommerce-backend-api/pull/1)
+
+<table>
+  <tr>
+    <td><b>1-Click Inline PR Suggestion (<code>CWE-798</code>)</b></td>
+    <td><b>PR Merge Gate Summary (<code>3.3 ms</code>)</b></td>
+  </tr>
+  <tr>
+    <td><img src="assets/pr-inline-suggestion.png" alt="Kavach AI inline PR suggestion comment showing clickable Commit suggestions button on CWE-798" width="100%"/></td>
+    <td><img src="assets/pr-review-summary.png" alt="Kavach AI PR audit summary comment showing MERGE BLOCKED status with CWE-798 and CWE-89 findings" width="100%"/></td>
+  </tr>
+</table>
 
 ---
 
@@ -204,7 +221,7 @@ kavach-ai/
 │   └── vulnerable_samples.py
 ├── scripts/
 │   └── benchmark_local.py          # Reproducible local AST & CLI benchmark
-├── tests/                          # Pytest test suite (123 tests)
+├── tests/                          # Pytest test suite (135 tests)
 ├── pyproject.toml
 ├── setup.py
 └── LICENSE                         # Apache License 2.0
