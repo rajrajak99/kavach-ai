@@ -374,11 +374,18 @@ def main():
         if ignored_count > 0:
             print(f"[i] Filtered out {ignored_count} non-production/test/script/lead file(s) from security gate.")
 
-        # If the changeset only modified ignored/test/doc files, pass immediately
+        # If the changeset only modified ignored/test/doc files, pass immediately unless a CI workflow was changed
         if raw_diffs and not file_diffs:
-            print("[+] Pull Request only modifies non-production, test, or documentation files.")
-            print("[+] Zero production changes detected. Security gate PASSED.")
-            sys.exit(0)
+            workflow_touched = any(
+                ".github/workflows/" in (fd.filename_new or fd.filename_old or "").replace("\\", "/")
+                for fd in raw_diffs
+            )
+            if workflow_touched:
+                print("[+] Workflow setup change detected. Running baseline repository security scan...")
+            else:
+                print("[+] Pull Request only modifies non-production, test, or documentation files.")
+                print("[+] Zero production changes detected. Security gate PASSED.")
+                sys.exit(0)
 
         total_files = len(file_diffs)
 
