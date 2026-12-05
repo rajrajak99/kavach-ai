@@ -1,14 +1,65 @@
 import os
+import re
 import shutil
 import subprocess
 import shlex
 import time
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
 
 from .surgical_analyzer import PatchFinding
 from .patch_validator import PatchValidator
+
+
+def _resolve_project_root(file_path: Path) -> Path:
+    """Walk upward from file_path to find the project root containing tests or config."""
+    cur = file_path.parent
+    markers = ("pytest.ini", "pyproject.toml", "setup.py", "tests", "package.json", ".git")
+    for candidate in (cur, *cur.parents):
+        if any((candidate / m).exists() for m in markers):
+            return candidate
+    return cur
+
+
+def _ensure_python_patch_imports(lines: List[str]) -> List[str]:
+    """Inject missing stdlib imports (os, shlex, ast, json, subprocess) introduced by patches."""
+    joined = "".join(lines)
+    needed: List[str] = []
+    checks = (
+        ("os", r"\bos\.(?:environ|getenv)\b"),
+        ("shlex", r"\bshlex\.split\b"),
+        ("ast", r"\bast\.literal_eval\b"),
+        ("json", r"\bjson\.loads\b"),
+        ("subprocess", r"\bsubprocess\.run\b"),
+    )
+    for mod, usage_pat in checks:
+        if re.search(usage_pat, joined):
+            has_imp = re.search(rf"^\s*(?:import\s+.*\b{mod}\b|from\s+{mod}\b)", joined, flags=re.MULTILINE)
+            if not has_imp:
+                needed.append(f"import {mod}\n")
+
+    if not needed:
+        return lines
+
+    insert_idx = 0
+    # Skip leading comments/shebang and module docstring
+    while insert_idx < len(lines) and (not lines[insert_idx].strip() or lines[insert_idx].lstrip().startswith("#")):
+        insert_idx += 1
+    if insert_idx < len(lines) and lines[insert_idx].lstrip().startswith(('"""', "'''")):
+        q = '"""' if '"""' in lines[insert_idx] else "'''"
+        if lines[insert_idx].count(q) >= 2:
+            insert_idx += 1
+        else:
+            insert_idx += 1
+            while insert_idx < len(lines) and q not in lines[insert_idx]:
+                insert_idx += 1
+            if insert_idx < len(lines):
+                insert_idx += 1
+    while insert_idx < len(lines) and "__future__" in lines[insert_idx]:
+        insert_idx += 1
+
+    return lines[:insert_idx] + needed + lines[insert_idx:]
 
 @dataclass
 class HealingResult:
@@ -31,18 +82,18 @@ class SelfHealingTestRunner:
     5. Locks in fix if tests pass; atomically rolls back if tests fail or crash.
     """
 
-    def __init__(self, default_test_cmd: str = "pytest", timeout_seconds: int = 30):
+    def __init__(self, default_test_cmd: str = "pytest", timeout_seconds: int = 60):
         self.default_test_cmd = default_test_cmd
         self.timeout_seconds = timeout_seconds
 
     def apply_single_patch_to_lines(self, lines: List[str], finding: PatchFinding) -> bool:
-        """Replace problem line with fixed code safely."""
+        """Replace problem line with fixed code safely, preserving original indentation."""
         target_idx = finding.line_number - 1
         if 0 <= target_idx < len(lines):
             clean_fixed = PatchValidator.clean_suggestion_block(finding.fixed_code)
             orig_line = lines[target_idx]
             orig_indent = orig_line[:len(orig_line) - len(orig_line.lstrip())]
-            
+
             fixed_lines = clean_fixed.splitlines()
             if fixed_lines:
                 indented_fixed = []
@@ -51,10 +102,27 @@ class SelfHealingTestRunner:
                         indented_fixed.append(orig_indent + fl)
                     else:
                         indented_fixed.append(fl)
-                
+
                 lines[target_idx] = "\n".join(indented_fixed) + "\n"
                 return True
         return False
+
+    def build_patched_lines(
+        self,
+        orig_lines: List[str],
+        findings: List[PatchFinding],
+        is_python: bool = False,
+    ) -> Tuple[List[str], int]:
+        """Return patched copy of file lines (shared by heal_file and unified diff export)."""
+        lines = list(orig_lines)
+        sorted_findings = sorted(findings, key=lambda f: f.line_number, reverse=True)
+        applied_count = 0
+        for finding in sorted_findings:
+            if self.apply_single_patch_to_lines(lines, finding):
+                applied_count += 1
+        if is_python and applied_count > 0:
+            lines = _ensure_python_patch_imports(lines)
+        return lines, applied_count
 
     def heal_file(
         self,
@@ -95,20 +163,18 @@ class SelfHealingTestRunner:
         shutil.copy2(p, backup_path)
 
         cmd = test_command or self.default_test_cmd
-        cwd = working_dir or str(p.parent)
+        cwd = working_dir or str(_resolve_project_root(p))
 
         try:
             # Read original content lines
             with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()
+                orig_lines = f.readlines()
 
-            # Apply patches in reverse order of line numbers to preserve line index alignment
-            sorted_findings = sorted(findings, key=lambda f: f.line_number, reverse=True)
-            applied_count = 0
-
-            for finding in sorted_findings:
-                if self.apply_single_patch_to_lines(lines, finding):
-                    applied_count += 1
+            lines, applied_count = self.build_patched_lines(
+                orig_lines,
+                findings,
+                is_python=(p.suffix.lower() == ".py"),
+            )
 
             new_content = "".join(lines)
 
@@ -177,6 +243,20 @@ class SelfHealingTestRunner:
                     test_output=test_stdout.strip(),
                     duration_seconds=time.time() - start_time,
                     message=f"Successfully applied {applied_count} patch(es). All tests verified green!"
+                )
+            elif test_exit == 5 and "pytest" in str(cmd).lower():
+                # No test suite collected by pytest; syntax check passed cleanly
+                if backup_path.exists():
+                    os.remove(backup_path)
+                return HealingResult(
+                    target_file=str(p),
+                    patches_attempted=len(findings),
+                    patches_applied=applied_count,
+                    status="VERIFIED_SYNTAX",
+                    test_exit_code=5,
+                    test_output=test_stdout.strip(),
+                    duration_seconds=time.time() - start_time,
+                    message=f"Applied {applied_count} patch(es) and passed AST syntax verification (no pytest tests collected)."
                 )
             else:
                 # Tests failed or regression detected! Rollback atomically

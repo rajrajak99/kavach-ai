@@ -9,13 +9,13 @@
 [![GitHub Stars](https://img.shields.io/github/stars/rajrajak99/kavach-ai?style=social)](https://github.com/rajrajak99/kavach-ai/stargazers)
 [![Release](https://img.shields.io/github/v/release/rajrajak99/kavach-ai?color=purple)](https://github.com/rajrajak99/kavach-ai/releases)
 [![CI Status](https://github.com/rajrajak99/kavach-ai/actions/workflows/kavach.yml/badge.svg)](https://github.com/rajrajak99/kavach-ai/actions)
-[![Tests: 135/135 Passing](https://img.shields.io/badge/Tests-135%2F135%20Passing-brightgreen.svg)](tests/)
+[![Tests: 142/142 Passing](https://img.shields.io/badge/Tests-142%2F142%20Passing-brightgreen.svg)](tests/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://python.org)
 [![Web Console](https://img.shields.io/badge/Web%20Console-Live%20(Next.js)-brightgreen.svg)](https://kavach-security.vercel.app)
 [![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-Install%20Kavach%20AI-purple?logo=github)](https://github.com/marketplace/actions/kavach-ai-security-inspector)
 
-Kavach AI is an Apache-2.0 static security inspector and remediation helper for **local CLI workflows, GitHub Pull Requests, and SARIF code scanning**. It targets high-signal security bugs—SQL injection (`CWE-89`), hardcoded secrets (`CWE-798`), OS command injection (`CWE-78`), unsafe C/C++ memory operations (`CWE-120`, `CWE-134`), and file descriptor leaks (`CWE-775`)—and emits reviewable `.patch` diffs (`git apply autopatch.patch`) or inline GitHub PR suggestions.
+Kavach AI is an Apache-2.0 static security inspector and surgical auto-remediation engine for **local CLI workflows, GitHub Pull Requests, and SARIF code scanning**. Across **Python, JS/TS, Go, C/C++, and Terraform**, it combines AST taint analysis, polyglot scanners, and custom `.kavach.yml` policy rules to catch high-signal vulnerabilities—SQL injection (`CWE-89`), hardcoded secrets (`CWE-798`), OS command injection (`CWE-78`), dynamic code execution (`CWE-95`), unsafe deserialization (`CWE-502`), SSRF (`CWE-918`), disabled TLS verification (`CWE-295`), AI agent code execution (`CWE-94`), C/C++ memory bugs (`CWE-120`, `CWE-134`), and resource leaks (`CWE-775`)—and emits context-preserving `git apply`-compatible `.patch` diffs (`git apply autopatch.patch`) or inline GitHub PR suggestions.
 
 ---
 
@@ -34,7 +34,7 @@ python cli.py samples/enterprise_vulnerable_system.py
 
 ```text
 =======================================================
-  [+] Kavach AI - Autonomous Security Inspector (v1.4.0)
+  [+] Kavach AI - Autonomous Security Inspector (v1.5.0)
   Plan: FREE - Authorized under FREE Tier (Unlimited Public Repositories).
 =======================================================
 Target: .../kavach-ai/samples/enterprise_vulnerable_system.py
@@ -47,13 +47,18 @@ Files to inspect: 1
 
     Line 109 [CRITICAL] SQL Injection via Dynamic String Formatting (CWE-89)
       Current: cursor.execute(f"SELECT * FROM users WHERE username = '{username}' AND password_hash = '{password_hash}'")
-      Fix:     # Safe Parameterized Query (Prevents SQL Injection)
-        cursor.execute("SELECT * FROM table WHERE param = ?", (param_value,))
+      Fix:     # Safe parameterized query (prevents SQL injection)
+        cursor.execute("SELECT * FROM users WHERE username = ? AND password_hash = ?", (username, password_hash))
 
     Line 130 [CRITICAL] Variable-Aliased Indirect SQL Injection (Taint Flow) (CWE-89)
       Current: cursor.execute(query_stmt)
-      Fix:     # Safe Parameterized Query (Prevents Indirect SQL Injection)
-        cursor.execute("SELECT ... WHERE param = ?", (param_value,))
+      Fix:     # Safe parameterized query (prevents SQL injection)
+        cursor.execute("SELECT id, username, email FROM users WHERE role = ? ORDER BY id DESC", (role,))
+
+    Line 192 [CRITICAL] Command Injection via os.system (CWE-78)
+      Current: os.system(f"cp nexus_production.db {target_dir}/backup.db")
+      Fix:     # Safe process execution without shell interpolation
+        subprocess.run(['cp', 'nexus_production.db', f"{target_dir}/backup.db"], shell=False, check=True)
 ...
 -------------------------------------------------------
 SUMMARY: 9 Total Issues Detected across 1 files.
@@ -91,9 +96,9 @@ Measured locally on Windows 11 (`python scripts/benchmark_local.py`):
 
 | Target | Files | Lines (LOC) | Pure AST Time | End-to-End CLI Wall Time | Findings |
 |---|---|---|---|---|---|
-| `samples/enterprise_vulnerable_system.py` | 1 | 1,510 | 269.5 ms (~5.6k LOC/s) | 1.067 s (exit `1`) | 9 issues detected |
-| `samples/test_network.cpp` | 1 | 24 | — | 0.579 s (exit `1`) | 4 issues detected |
-| `core/` (Kavach AI's own core modules) | 21 | 5,530 | 1,124.1 ms (~4.9k LOC/s) | 2.568 s (exit `0`) | 0 findings (`PASSED`) |
+| `samples/enterprise_vulnerable_system.py` | 1 | 1,510 | 199.9 ms (7,552 LOC/s) | 0.678 s (exit `1`) | 9 issues detected |
+| `samples/test_network.cpp` | 1 | 24 | — | 0.486 s (exit `1`) | 4 issues detected |
+| `core/` (Kavach AI's own core modules) | 23 | 6,760 | 949.2 ms (7,122 LOC/s) | 2.650 s (exit `0`) | 0 findings (`PASSED`) |
 
 *Timings vary by CPU speed, filesystem cache, and Python startup overhead.*
 
@@ -173,8 +178,9 @@ python cli.py ./path/to/repo --patch kavach.patch
 python cli.py ./path/to/repo --json
 python cli.py ./path/to/repo --sarif > kavach.sarif
 
-# Include threat context or run test-gated self-healing
+# Include threat context, custom policy rules, or test-gated self-healing
 python cli.py ./path/to/repo --explain
+python cli.py ./path/to/repo --config .kavach.yml --patch kavach.patch
 python cli.py ./path/to/repo --heal --test-cmd "pytest"
 
 # Optional: Launch the local Streamlit review UI
@@ -188,15 +194,19 @@ streamlit run app.py
 
 | CWE ID | Vulnerability Class | Languages | Remediation Pattern |
 |---|---|---|---|
-| **CWE-798** | Hardcoded Credentials & Tokens | Python, JS/TS, C/C++ | Replace literals with `os.environ.get(...)` / `std::getenv(...)` |
-| **CWE-89** | SQL Injection (direct & variable-aliased) | Python, JS/TS | Convert to parameterized query placeholders |
-| **CWE-78** | OS Command Injection (`os.system`, `shell=True`, `system()`) | Python, JS/TS, C/C++ | Replace shell strings with argument arrays / `shell=False` |
-| **CWE-95** | Dynamic Code Execution (`eval`) | JS/TS | Replace with `JSON.parse` / safe alternatives |
+| **CWE-798** | Hardcoded Credentials & Tokens | Python, JS/TS, Go, C/C++ | Replace literals with `os.environ.get(...)` / `process.env.*` / `os.Getenv(...)` |
+| **CWE-89** | SQL Injection (direct, multi-hop taint & ORM raw) | Python, JS/TS, Go | Convert to context-preserving parameterized queries |
+| **CWE-78** | OS Command Injection (`os.system`, `shell=True`, `exec`, `system()`) | Python, JS/TS, Go, C/C++ | Replace shell strings with argument arrays / `shell=False` |
+| **CWE-95** | Dynamic Code Execution (`eval`, `exec`, unsafe templates) | Python, JS/TS | Replace with `ast.literal_eval` / `json.loads` / `JSON.parse` |
+| **CWE-502** | Unsafe Deserialization (`pickle`, `torch.load`, `yaml`, `marshal`) | Python | Replace with `yaml.safe_load`, `json.loads`, or `weights_only=True` |
+| **CWE-918** | Server-Side Request Forgery (SSRF via dynamic URLs/authority) | Python, JS/TS, Go | Validate URL scheme/host against an allowlist and private-IP blocklist |
+| **CWE-295** | Disabled TLS Verification (`verify=False`, `InsecureSkipVerify`) | Python, JS/TS, Go | Re-enable strict TLS certificate verification (`verify=True` / `false`) |
+| **CWE-94** | Unconstrained AI Agent Code Execution / RCE | Python | Restrict agent tools with scoped sandboxing and disable arbitrary shell/exec |
 | **CWE-120 / CWE-134** | Unbounded Copy (`strcpy`) & Format Strings (`printf`) | C/C++ | Bounded `strncpy` with null-termination / explicit `"%s"` |
 | **CWE-775** | Unmanaged File Descriptor (`open()` leak) | Python | Wrap in `with open(...)` context manager |
 | **CWE-369** | Unchecked Division by Zero | Python | Guard divisor before division |
 
-*(Additional polyglot scanners for Go and Terraform live in [`core/polyglot/`](core/polyglot/).)*
+*(Custom `.kavach.yml` policy rules, `exclude_paths`, `severity_overrides`, and Go/JS/TS/Terraform scanners live in [`core/`](core/).)*
 
 ---
 
@@ -210,10 +220,13 @@ kavach-ai/
 ├── app.py                          # Optional Streamlit local UI
 ├── core/
 │   ├── diff_parser.py              # Unified git diff & hunk parser + noise filtering
-│   ├── surgical_analyzer.py        # AST + taint analyzer and patch synthesis
+│   ├── surgical_analyzer.py        # AST + taint analyzer and unified polyglot dispatch
+│   ├── remediation.py              # Context-preserving auto-patch synthesis
+│   ├── custom_rules.py             # .kavach.yml policy & custom regex rule engine
 │   ├── polyglot/                   # Go, TypeScript/JS, and Terraform scanners
 │   ├── sca_scanner.py              # Reachable dependency CVE analysis
-│   ├── self_healing.py             # Test-gated patch verification & rollback
+│   ├── self_healing.py             # Test-gated patch verification, imports & rollback
+│   ├── github_app.py               # Webhook diff & inline gate daemon
 │   └── patch_validator.py          # Syntax and indentation validation
 ├── samples/
 │   ├── enterprise_vulnerable_system.py
@@ -221,9 +234,8 @@ kavach-ai/
 │   └── vulnerable_samples.py
 ├── scripts/
 │   └── benchmark_local.py          # Reproducible local AST & CLI benchmark
-├── tests/                          # Pytest test suite (135 tests)
+├── tests/                          # Pytest test suite (142 tests)
 ├── pyproject.toml
-├── setup.py
 └── LICENSE                         # Apache License 2.0
 ```
 

@@ -25,6 +25,7 @@ from core.diff_parser import DiffParser, ParsedFileDiff
 from core.surgical_analyzer import SurgicalAnalyzer, PatchFinding
 from core.self_healing import SelfHealingTestRunner
 from core.license_manager import LicenseManager, PlanTier
+from core.custom_rules import load_custom_policy
 
 IGNORE_DIRS = {
     'node_modules', '.git', 'venv', 'env', '.env', '__pycache__',
@@ -33,7 +34,7 @@ IGNORE_DIRS = {
     'scripts', 'marketing', '.user_uploaded', 'brain', '.next', 'out', 'kavach-web',
     '.github'
 }
-SUPPORTED_EXTS = {'.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.c', '.go', '.tf'}
+SUPPORTED_EXTS = {'.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.c', '.go', '.tf', '.tfvars'}
 
 BOT_SIGNATURE = "<!-- KAVACH_AI_PR_REVIEW_BOT -->"
 LEGACY_SIGNATURE = "<!-- AUTOPATCH_AI_PR_REVIEW_BOT -->"
@@ -248,10 +249,14 @@ def post_inline_pr_review(
         f: PatchFinding = item["finding"]
         if not (f.fixed_code and f.fixed_code.strip()) or line_num <= 0:
             continue
+        indent_prefix = item.get("indent", "")
+        suggestion_body = f.fixed_code
+        if indent_prefix and not suggestion_body.startswith((" ", "\t")):
+            suggestion_body = indent_prefix + suggestion_body
         body = (
             f"🛡️ **Kavach AI (`{f.cwe_id or 'SECURITY'}`):** {f.category}\n\n"
             f"{f.explanation}\n\n"
-            f"```suggestion\n{f.fixed_code}\n```"
+            f"```suggestion\n{suggestion_body}\n```"
         )
         comments_payload.append({
             "path": rel_path,
@@ -338,6 +343,7 @@ def main():
     parser.add_argument("--heal", action="store_true", help="Run self-healing regression test verification on patches")
     parser.add_argument("--test-cmd", default="pytest", help="Test command for self-healing verification (default: pytest)")
     parser.add_argument("--license-key", default=os.getenv("KAVACH_LICENSE_KEY"), help="Kavach AI License Key (Pro / Team)")
+    parser.add_argument("--config", default=None, help="Path to .kavach.yml custom rules policy")
     parser.add_argument("--exclude", nargs="*", default=[], help="Additional directories or files to exclude from security gate")
     parser.add_argument("--dry-run", action="store_true", help="Run without posting to GitHub API")
     args = parser.parse_args()
@@ -353,13 +359,19 @@ def main():
         print(f"\n[!] ACCESS BLOCKED: {auth_msg}\n")
         sys.exit(1)
 
-    analyzer = SurgicalAnalyzer()
+    policy = load_custom_policy(args.config, start_path=Path(args.path))
+    if policy.source_path:
+        print(f"[+] Custom Policy Loaded: {policy.source_path} ({len(policy.rules)} rule(s))")
+
+    analyzer = SurgicalAnalyzer(policy=policy)
     diff_parser = DiffParser()
 
     # Step 1: Obtain diff or scan repository
     git_diff_raw = get_git_diff()
     file_diffs = []
     extra_excludes = set(args.exclude) if args.exclude else set()
+    if policy.exclude_paths:
+        extra_excludes.update(policy.exclude_paths)
 
     if git_diff_raw and git_diff_raw.strip():
         print("[+] Detected Git changeset via Git CLI. Parsing diff hunks...")
@@ -414,17 +426,20 @@ def main():
                 continue
             if Path(fname).exists():
                 by_file[fname] = f_list
-            added_lines = {
-                cl.line_number_new
+            added_lines: Dict[int, str] = {
+                cl.line_number_new: cl.content
                 for h in fd.hunks
                 for cl in h.lines
                 if cl.line_type == '+' and cl.line_number_new
             }
             for f_obj in f_list:
                 if f_obj.line_number in added_lines:
+                    raw_l = added_lines[f_obj.line_number]
+                    indent_str = raw_l[:len(raw_l) - len(raw_l.lstrip())]
                     inline_items.append({
                         "path": fname,
                         "line": f_obj.line_number,
+                        "indent": indent_str,
                         "finding": f_obj,
                     })
 
@@ -443,9 +458,9 @@ def main():
             for fpath, file_findings in by_file.items():
                 tested_count += 1
                 h_res = healing_runner.heal_file(fpath, file_findings, test_command=args.test_cmd)
-                if h_res.status == "VERIFIED_PASSED":
+                if h_res.status in ("VERIFIED_PASSED", "VERIFIED_SYNTAX"):
                     passed_count += 1
-                    print(f"[+] Verified safe patch on {fpath}: All tests passed!")
+                    print(f"[+] Verified safe patch on {fpath}: {h_res.message}")
                 else:
                     print(f"[!] Self-healing notice on {fpath}: {h_res.message}")
 

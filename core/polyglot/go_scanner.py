@@ -8,6 +8,8 @@ import re
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 
+from core.remediation import synthesize_secret_replacement, synthesize_go_sqli_fix
+
 @dataclass
 class GoFinding:
     severity: str
@@ -35,6 +37,14 @@ class GoScanner:
         re.compile(r"""exec\.Command(?:Context)?\s*\(\s*["'`]?(sh|bash)["'`]?\s*,\s*fmt\.Sprintf\s*\([^\)]+\)\)""", re.DOTALL),
     ]
 
+    TLS_BYPASS_PATTERNS = [
+        re.compile(r"""InsecureSkipVerify\s*:\s*true\b"""),
+    ]
+
+    SSRF_PATTERNS = [
+        re.compile(r"""http\.(?:Get|Post|PostForm|Head)\s*\(\s*(?:fmt\.Sprintf\s*\([^)]+\)|[a-zA-Z_][a-zA-Z0-9_]*)\s*\)"""),
+    ]
+
     SECRET_PATTERNS = [
         (re.compile(r"""["'`]((?:sk_(?:live|test)_[0-9a-zA-Z]{24,}))["'`]"""), 'Stripe Secret Key'),
         (re.compile(r"""["'`]((?:gh[pousr]_[0-9a-zA-Z]{36,}))["'`]"""), 'GitHub Personal Access Token'),
@@ -57,6 +67,7 @@ class GoScanner:
             for pat, sec_name in self.SECRET_PATTERNS:
                 m = pat.search(line)
                 if m:
+                    sec_fix = synthesize_secret_replacement(line, language="go") or 'os.Getenv("API_SECRET")'
                     findings.append(GoFinding(
                         severity="CRITICAL",
                         category="HARDCODED_SECRET",
@@ -65,7 +76,44 @@ class GoScanner:
                         cwe_id="CWE-798",
                         explanation=f"Hardcoded {sec_name} in Go source code. Credentials can be compromised if committed to public/shared git repos.",
                         vulnerable_snippet=line.strip(),
-                        remediation_patch='os.Getenv("SECRET_KEY")'
+                        remediation_patch=sec_fix.strip()
+                    ))
+                    flagged_lines.add(idx)
+                    break
+
+            if idx in flagged_lines:
+                continue
+
+            for pat in self.TLS_BYPASS_PATTERNS:
+                if pat.search(line):
+                    tls_fix = re.sub(r'InsecureSkipVerify\s*:\s*true', 'InsecureSkipVerify: false', line)
+                    findings.append(GoFinding(
+                        severity="CRITICAL",
+                        category="TLS_VERIFICATION_DISABLED",
+                        file_path=file_path,
+                        line_number=idx,
+                        cwe_id="CWE-295",
+                        explanation="Setting InsecureSkipVerify: true disables TLS certificate verification, exposing traffic to MitM interception.",
+                        vulnerable_snippet=line.strip(),
+                        remediation_patch=tls_fix.strip()
+                    ))
+                    flagged_lines.add(idx)
+                    break
+
+            if idx in flagged_lines:
+                continue
+
+            for pat in self.SSRF_PATTERNS:
+                if pat.search(line):
+                    findings.append(GoFinding(
+                        severity="CRITICAL",
+                        category="SSRF_INJECTION",
+                        file_path=file_path,
+                        line_number=idx,
+                        cwe_id="CWE-918",
+                        explanation="Dynamic URL passed directly into Go HTTP client allows SSRF attacks against internal services.",
+                        vulnerable_snippet=line.strip(),
+                        remediation_patch='// Validate URL scheme & allowlisted host before outbound http call\n\tresp, err := safeHTTPClient.Get(validatedURL)'
                     ))
                     flagged_lines.add(idx)
                     break
@@ -78,6 +126,7 @@ class GoScanner:
                     continue
                 snip = m.group(0).strip()
                 first_line = snip.splitlines()[0] if snip else ""
+                ctx_go_sqli = synthesize_go_sqli_fix(snip, first_line) or '// Safe Parameterized Query (Prevents SQLi)\n\tdb.Query("SELECT ... WHERE id = ?", param)'
                 findings.append(GoFinding(
                     severity="CRITICAL",
                     category="SQL_INJECTION",
@@ -86,7 +135,7 @@ class GoScanner:
                     cwe_id="CWE-89",
                     explanation="Unmitigated SQL Injection via dynamic string formatting in Go database query. Attacker can hijack database queries.",
                     vulnerable_snippet=first_line,
-                    remediation_patch='// Safe Parameterized Query (Prevents SQLi)\n\tdb.Query("SELECT * FROM table WHERE id = ?", param)'
+                    remediation_patch=ctx_go_sqli.strip()
                 ))
                 flagged_lines.add(line_no)
 

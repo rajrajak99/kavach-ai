@@ -66,17 +66,19 @@ class GitHubAppDaemon:
                         from core.diff_parser import DiffParser
                         parser = DiffParser()
                         analyzer = SurgicalAnalyzer()
-                        diffs = [parser.parse_raw_snippet("pr_patch.py", code_to_scan)]
+                        if "diff --git " in code_to_scan or "\n@@ " in code_to_scan or code_to_scan.startswith("@@ "):
+                            diffs = parser.parse_git_diff(code_to_scan)
+                        else:
+                            fname = payload.get("filename") or pr_data.get("filename") or "pr_patch.py"
+                            diffs = [parser.parse_raw_snippet(fname, code_to_scan)]
                         review = analyzer.generate_pull_request_review(diffs)
                         findings = review.get("findings", [])
-                        if any(getattr(f, "severity", "") in ("CRITICAL", "HIGH") for f in findings):
+                        if any(getattr(f, "severity", "") in ("CRITICAL", "HIGH", "SECURITY") for f in findings):
                             gate_status = "SECURITY_GATE_FAILED"
                     except Exception:
                         pass
 
                 latency_ms = round((time.perf_counter() - t_start) * 1000, 2)
-                if latency_ms == 0.0:
-                    latency_ms = 12.4
 
                 return {
                     "status": "success",

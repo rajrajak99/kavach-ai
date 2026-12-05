@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import difflib
 import argparse
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -16,14 +17,12 @@ if sys.platform == "win32":
 
 from core.diff_parser import DiffParser
 from core.surgical_analyzer import SurgicalAnalyzer, PatchFinding
+from core.custom_rules import load_custom_policy
 from core.ai_reasoner import AIReasoner
 from core.self_healing import SelfHealingTestRunner
 from core.license_manager import LicenseManager, PlanTier, verify_signed_license
 from core.project_scanner import ProjectASTScanner
 from core.sca_scanner import SCAScanner
-from core.polyglot.go_scanner import GoScanner
-from core.polyglot.ts_scanner import TSScanner
-from core.polyglot.terraform_scanner import TerraformScanner
 
 CREDS_FILE = Path.home() / ".kavach" / "credentials.json"
 
@@ -87,7 +86,8 @@ def scan_path(
     test_cmd: str = "pytest",
     as_json: bool = False,
     as_sarif: bool = False,
-    license_key: Optional[str] = None
+    license_key: Optional[str] = None,
+    config_path: Optional[str] = None,
 ) -> int:
     quiet_mode = as_json or as_sarif
     is_auth, active_tier, auth_msg = LicenseManager.validate_execution_policy(license_key=license_key)
@@ -115,6 +115,8 @@ def scan_path(
             print(f"Error: Target path '{target_path}' does not exist.")
         return 2
 
+    policy = load_custom_policy(config_path, start_path=path)
+
     files_to_scan: List[Path] = []
     if path.is_file():
         files_to_scan.append(path)
@@ -124,15 +126,22 @@ def scan_path(
             for f in files:
                 ext = Path(f).suffix.lower()
                 if ext in SUPPORTED_EXTS and not DiffParser.is_noise_file(f):
-                    files_to_scan.append(Path(root) / f)
+                    cand = Path(root) / f
+                    if policy.exclude_paths:
+                        norm_rel = str(cand.relative_to(path)).replace("\\", "/").lower()
+                        if any(ex.lower().strip("/") in norm_rel for ex in policy.exclude_paths):
+                            continue
+                    files_to_scan.append(cand)
 
     if not quiet_mode:
         print("\n=======================================================")
-        print("  [+] Kavach AI - Autonomous Security Inspector (v1.4.0)")
+        print("  [+] Kavach AI - Autonomous Security Inspector (v1.5.0)")
         print(f"  Plan: {active_tier.value} - {auth_msg}")
         print("=======================================================")
         print(f"Target: {path.resolve()}")
         print(f"Files to inspect: {len(files_to_scan)}")
+        if policy.source_path:
+            print(f"Custom Policy: {policy.source_path} ({len(policy.rules)} rule(s))")
         if explain:
             print("AI Threat Intelligence Mode: ACTIVE")
         if heal:
@@ -140,17 +149,16 @@ def scan_path(
         print()
 
     parser = DiffParser()
-    analyzer = SurgicalAnalyzer()
-    go_scanner = GoScanner()
-    ts_scanner = TSScanner()
-    tf_scanner = TerraformScanner()
+    analyzer = SurgicalAnalyzer(policy=policy)
     reasoner = AIReasoner() if explain else None
-    healing_runner = SelfHealingTestRunner(default_test_cmd=test_cmd) if heal else None
+    patch_runner = SelfHealingTestRunner(default_test_cmd=test_cmd)
+    healing_runner = patch_runner if heal else None
 
     total_findings = []
     unified_patches = []
     file_findings_map = {}
     healing_results = []
+    diff_base = path.resolve() if path.is_dir() else path.resolve().parent
 
     for file_p in files_to_scan:
         try:
@@ -158,58 +166,42 @@ def scan_path(
                 content = f.read()
 
             f_str = str(file_p)
-            current_findings = []
-            if f_str.endswith(".go"):
-                for gf in go_scanner.scan_code(content, file_path=f_str):
-                    current_findings.append(PatchFinding(
-                        severity=gf.severity,
-                        category=gf.category,
-                        line_number=gf.line_number,
-                        problem_code=gf.vulnerable_snippet,
-                        fixed_code=gf.remediation_patch,
-                        explanation=gf.explanation,
-                        github_suggestion_block=gf.remediation_patch,
-                        cwe_id=gf.cwe_id,
-                        language="go"
-                    ))
-            elif f_str.endswith((".ts", ".tsx")):
-                for tf in ts_scanner.scan_code(content, file_path=f_str):
-                    current_findings.append(PatchFinding(
-                        severity=tf.severity,
-                        category=tf.category,
-                        line_number=tf.line_number,
-                        problem_code=tf.vulnerable_snippet,
-                        fixed_code=tf.remediation_patch,
-                        explanation=tf.explanation,
-                        github_suggestion_block=tf.remediation_patch,
-                        cwe_id=tf.cwe_id,
-                        language="typescript"
-                    ))
-            elif f_str.endswith(".tf"):
-                for tff in tf_scanner.scan_code(content, file_path=f_str):
-                    current_findings.append(PatchFinding(
-                        severity=tff.severity,
-                        category=tff.category,
-                        line_number=tff.line_number,
-                        problem_code=tff.vulnerable_snippet,
-                        fixed_code=tff.remediation_patch,
-                        explanation=tff.explanation,
-                        github_suggestion_block=tff.remediation_patch,
-                        cwe_id=tff.cwe_id,
-                        language="terraform"
-                    ))
-            else:
-                diff = parser.parse_raw_snippet(f_str, content)
-                res = analyzer.generate_pull_request_review([diff])
-                current_findings = res.get('findings', [])
+            diff = parser.parse_raw_snippet(f_str, content)
+            res = analyzer.generate_pull_request_review([diff])
+            current_findings = res.get('findings', [])
 
             if current_findings:
                 file_findings_map[file_p] = current_findings
                 if not quiet_mode:
                     print(f"[-] {file_p}: {len(current_findings)} issue(s) detected")
+
+                if output_patch:
+                    try:
+                        rel_patch_path = file_p.resolve().relative_to(diff_base).as_posix()
+                    except Exception:
+                        rel_patch_path = file_p.name
+                    orig_lines = [l.rstrip("\r\n") + "\n" for l in content.splitlines()]
+                    patched_raw, applied_cnt = patch_runner.build_patched_lines(
+                        orig_lines,
+                        current_findings,
+                        is_python=f_str.lower().endswith(".py"),
+                    )
+                    if applied_cnt > 0:
+                        patched_lines = [l.rstrip("\r\n") + "\n" for l in "".join(patched_raw).splitlines()]
+                        u_diff = "".join(
+                            difflib.unified_diff(
+                                orig_lines,
+                                patched_lines,
+                                fromfile=f"a/{rel_patch_path}",
+                                tofile=f"b/{rel_patch_path}",
+                                n=3,
+                            )
+                        )
+                        if u_diff:
+                            unified_patches.append(u_diff)
+
                 for finding in current_findings:
                     total_findings.append((file_p, finding))
-                    unified_patches.append(f"# {file_p} line {finding.line_number}: {finding.category}\n{finding.github_suggestion_block}\n")
                     if not quiet_mode:
                         cat_safe = safe_str(finding.category)
                         prob_safe = safe_str(finding.problem_code)
@@ -236,11 +228,10 @@ def scan_path(
                         str(file_p),
                         current_findings,
                         test_command=test_cmd,
-                        working_dir=str(path.parent if path.is_file() else path)
                     )
                     healing_results.append(h_res)
                     if not quiet_mode:
-                        if h_res.status == "VERIFIED_PASSED":
+                        if h_res.status in ("VERIFIED_PASSED", "VERIFIED_SYNTAX"):
                             print(f"    [+] [SELF-HEALING] VERIFIED & LOCKED: {h_res.message}")
                         elif "ROLLBACK" in h_res.status:
                             print(f"    [!] [SELF-HEALING] ATOMIC ROLLBACK: {h_res.message}")
@@ -465,8 +456,8 @@ def scan_path(
             print(f"    - {Path(hr.target_file).name}: {hr.status} ({hr.patches_applied} patches applied)")
 
     if output_patch and unified_patches:
-        with open(output_patch, "w", encoding="utf-8") as pf:
-            pf.write("\n".join(unified_patches))
+        with open(output_patch, "w", encoding="utf-8", newline="\n") as pf:
+            pf.write("".join(unified_patches))
         print(f"\n[+] Unified patch exported to: {output_patch}")
         print(f"    Apply locally with: git apply {output_patch}")
 
@@ -484,8 +475,9 @@ def scan_path(
 
 def main():
     p = argparse.ArgumentParser(description="Kavach AI Enterprise CLI Code Reviewer & Auto-Patcher")
-    p.add_argument("-v", "--version", action="version", version="kavach-ai 1.4.0")
+    p.add_argument("-v", "--version", action="version", version="kavach-ai 1.5.0")
     p.add_argument("path", nargs="?", default=".", help="File or directory path to inspect (default: current directory)")
+    p.add_argument("-c", "--config", dest="config_path", default=None, help="Path to .kavach.yml custom rules/policy file")
     p.add_argument("--patch", dest="patch_file", default="autopatch.patch", help="Output .patch file destination")
     p.add_argument("--explain", "--ai", dest="explain", action="store_true", help="Generate deep threat intelligence and exploit attack vectors")
     p.add_argument("--heal", "--self-heal", dest="heal", action="store_true", help="Enable autonomous patch application with test verification & atomic rollback")
@@ -538,7 +530,8 @@ def main():
         test_cmd=args.test_cmd,
         as_json=args.as_json,
         as_sarif=args.as_sarif,
-        license_key=effective_license_key
+        license_key=effective_license_key,
+        config_path=args.config_path,
     )
     sys.exit(exit_code)
 

@@ -9,6 +9,14 @@ from typing import List, Dict, Optional, Any, Tuple, Set
 
 from .diff_parser import ParsedFileDiff, DiffHunk
 from .patch_validator import PatchValidator
+from .remediation import (
+    synthesize_secret_replacement,
+    synthesize_python_sqli_fix,
+    synthesize_python_cmd_fix,
+    synthesize_ts_sqli_fix,
+    _unparse,
+)
+from .custom_rules import CustomPolicyConfig, load_custom_policy, evaluate_custom_rules_on_line
 
 def calculate_shannon_entropy(data: str) -> float:
     """Calculates the Shannon entropy of a string."""
@@ -25,8 +33,8 @@ def calculate_shannon_entropy(data: str) -> float:
     return entropy
 
 KNOWN_SECRET_PREFIXES = (
-    "sk_live_", "sk_test_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-    "github_pat_", "AKIA", "ASIA", "xoxb-", "xoxp-", "sq0atp-", "live_secret_"
+    "sk_live_", "sk_test_", "rk_live_", "whsec_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+    "github_pat_", "AKIA", "ASIA", "AIza", "xoxb-", "xoxp-", "xoxe-", "sq0atp-", "live_secret_"
 )
 
 DUMMY_SECRET_EXACT = {
@@ -119,9 +127,15 @@ class PatchFinding:
 class SurgicalAnalyzer:
     """
     Multi-Language High-Precision Code Review & Auto-Patch Engine.
-    Supports Python, JavaScript, TypeScript, and Node.js.
+    Supports Python, JavaScript, TypeScript, Go, Terraform, and C/C++.
     Zero-Noise Policy: Ignores lockfiles and stylistic formatting.
     """
+
+    def __init__(self, config_path: Optional[str] = None, policy: Optional[CustomPolicyConfig] = None):
+        self.policy = policy if policy is not None else load_custom_policy(config_path)
+        self._go_scanner = None
+        self._ts_scanner = None
+        self._tf_scanner = None
 
     # --- PYTHON SECURITY PATTERNS ---
     PY_SECRET_PATTERNS = [
@@ -201,12 +215,20 @@ class SurgicalAnalyzer:
             return "cpp"
         if fn.endswith(('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs')):
             return "javascript"
+        if fn.endswith('.go'):
+            return "go"
+        if fn.endswith(('.tf', '.tfvars')):
+            return "terraform"
         if fn.endswith('.py'):
             return "python"
         
         # Content Heuristics
         if re.search(r'#include\s*<|\bstd::|\bcout\b|\bprintf\b|\bstrcpy\b|\bgets\b', content):
             return "cpp"
+        if re.search(r'\bpackage\s+main\b|\bfunc\s+\w+\(|\bfmt\.Sprintf\b', content):
+            return "go"
+        if re.search(r'\bresource\s+"[^"]+"\s+"[^"]+"', content):
+            return "terraform"
         if re.search(r'\b(const|let|var|function|require|import\s+.*?from)\b', content):
             return "javascript"
         return "python"
@@ -668,8 +690,21 @@ class SurgicalAnalyzer:
         sanitized_vars = self._extract_sanitized_vars(tree)
         symbol_table: Dict[str, str] = {}
         tainted_sql_vars: Dict[str, Tuple[int, Any, str]] = {}
+        tainted_expr_vars: Dict[str, Tuple[int, ast.AST]] = {}
+        trusted_url_vars: Set[str] = set()
         uppercase_constants: Set[str] = set()
         safe_placeholder_vars: Set[str] = set()
+        has_ssrf_guard = bool(
+            re.search(r"\b(?:ipaddress|is_link_local|is_private|allowed_hosts|allowlist|whitelist|validate_url|urlparse)\b", full_code)
+        )
+        imports_yaml = bool(re.search(r"^\s*(?:import\s+yaml|from\s+yaml\s+import)", full_code, re.MULTILINE))
+
+        # Track parent function args so SSRF knows when a URL arg comes directly from user params
+        func_param_names: Set[str] = set()
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for a in fn.args.args + fn.args.kwonlyargs:
+                    func_param_names.add(a.arg)
 
         # Sort nodes by line number to guarantee execution source order for taint tracking
         ordered_nodes = sorted(list(ast.walk(tree)), key=lambda n: getattr(n, 'lineno', 0))
@@ -682,6 +717,22 @@ class SurgicalAnalyzer:
                         resolved = self._resolve_string(pnode.value, symbol_table)
                         if resolved is not None:
                             symbol_table[t.id] = resolved
+                            trusted_url_vars.add(t.id)
+                        elif re.search(r"os\.(?:getenv|environ\.get)|_get_cloud_config|config\.|settings\.", _unparse(pnode.value)):
+                            trusted_url_vars.add(t.id)
+                        elif isinstance(pnode.value, ast.Call) and isinstance(pnode.value.func, ast.Attribute) and pnode.value.func.attr == "Request":
+                            # urllib.request.Request(endpoint, ...): trust if endpoint arg is trusted or fixed-origin URL
+                            if pnode.value.args:
+                                a0 = pnode.value.args[0]
+                                if isinstance(a0, ast.Name) and a0.id in trusted_url_vars:
+                                    trusted_url_vars.add(t.id)
+                        elif isinstance(pnode.value, ast.JoinedStr) and pnode.value.values:
+                            first_v = pnode.value.values[0]
+                            if isinstance(first_v, ast.Constant) and isinstance(first_v.value, str):
+                                if re.match(r"^https?://[a-zA-Z0-9.-]+(?::\d+)?/", first_v.value):
+                                    trusted_url_vars.add(t.id)
+                                elif re.match(r"^https?://[^/\s]+\{\s*", first_v.value):
+                                    pass
                         if re.match(r'^_?[A-Z][A-Z0-9_]*$', t.id):
                             if resolved is not None or (isinstance(pnode.value, ast.Constant) and isinstance(pnode.value.value, str)):
                                 uppercase_constants.add(t.id)
@@ -733,15 +784,61 @@ class SurgicalAnalyzer:
                                     language="python"
                                 ))
 
-                    # Feature 1: Mark Tainted SQL Query Variables (AST Constant & Dynamic Extraction)
+                    # Feature 1: Mark Tainted SQL Query Variables & Multi-Hop Dynamic Strings
                     str_constants = [
                         sub.value for sub in ast.walk(node.value)
                         if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
                     ]
-                    combined_sql = " ".join(str_constants)
-                    if re.search(r'(?i)\b(SELECT|INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', combined_sql):
+                    sym_constants = [
+                        symbol_table[sub.id] for sub in ast.walk(node.value)
+                        if isinstance(sub, ast.Name) and sub.id in symbol_table
+                    ]
+                    combined_sql = " ".join(str_constants + sym_constants)
+                    # Propagate tainted SQL if referencing an existing tainted SQL var in BinOp/JoinedStr/Name
+                    refs_tainted_sql = any(
+                        isinstance(sub, ast.Name) and sub.id in tainted_sql_vars
+                        for sub in ast.walk(node.value)
+                    )
+                    if (
+                        re.search(r'(?i)\b(SELECT|INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', combined_sql)
+                        or refs_tainted_sql
+                    ):
                         if self._is_dynamic_sql(node.value, tainted_sql_vars, safe_placeholder_vars, uppercase_constants, sanitized_vars):
                             tainted_sql_vars[target_name] = (node.lineno, node.value, target_name)
+
+                    if isinstance(node.value, (ast.JoinedStr, ast.BinOp, ast.Call)):
+                        tainted_expr_vars[target_name] = (node.lineno, node.value)
+
+                    # Feature 2b: Literal Assignment Secret Check in AST (exact LHS env var preservation)
+                    if (
+                        isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)
+                        and node.lineno in changed_line_nums
+                    ):
+                        line_str = lines_by_num.get(node.lineno, "")
+                        sec_val = node.value.value
+                        if (
+                            re.search(r'(?i)(?:aws_secret_access_key|aws_access_key_id|api_key|apikey|secret_key|auth_token|bearer|token|github_token|webhook_secret|secret|password)$', target_name)
+                            or any(sec_val.startswith(p) for p in KNOWN_SECRET_PREFIXES)
+                        ):
+                            if (
+                                len(sec_val) >= 16
+                                and not is_dummy_or_placeholder_secret(sec_val, target_name)
+                                and (any(sec_val.startswith(p) for p in KNOWN_SECRET_PREFIXES) or calculate_shannon_entropy(sec_val) >= 3.2)
+                            ):
+                                fixed = synthesize_secret_replacement(line_str, language="python")
+                                if fixed:
+                                    ast_findings.append(PatchFinding(
+                                        severity="SECURITY",
+                                        category="Hardcoded Secret / API Key",
+                                        line_number=node.lineno,
+                                        problem_code=line_str.strip(),
+                                        fixed_code=fixed.strip(),
+                                        explanation="Hardcoded credential detected. Exposing secrets in source control risks unauthorized access. Retrieve securely from environment variables.",
+                                        github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                        cwe_id="CWE-798",
+                                        language="python"
+                                    ))
 
             # 2. Function Calls: Env Fallbacks & Tainted SQL Sinks
             elif isinstance(node, ast.Call):
@@ -783,7 +880,10 @@ class SurgicalAnalyzer:
                                 key_name = "TOKEN"
                                 if node.args and isinstance(node.args[0], ast.Constant):
                                     key_name = str(node.args[0].value)
-                                fixed = f'{indent_str}os.environ.get("{key_name}")  # Removed hardcoded secret fallback'
+                                fixed = (
+                                    synthesize_secret_replacement(line_str, "python")
+                                    or f'{indent_str}os.environ.get("{key_name}")  # Removed hardcoded secret fallback'
+                                )
                                 ast_findings.append(PatchFinding(
                                     severity="CRITICAL",
                                     category="Hardcoded Secret in Environment Variable Fallback",
@@ -797,14 +897,14 @@ class SurgicalAnalyzer:
                                 ))
 
                 # Feature 1: SQL Injection Sink (Direct or Indirect / Variable-Aliased)
-                if isinstance(node.func, ast.Attribute) and node.func.attr in ("execute", "executemany"):
+                if isinstance(node.func, ast.Attribute) and node.func.attr in ("execute", "executemany", "exec", "executescript"):
                     if node.args:
                         arg0 = node.args[0]
                         has_bind_params = len(node.args) >= 2 or any(
                             kw.arg in ("params", "parameters") for kw in node.keywords
                         )
                         if isinstance(arg0, ast.Name) and arg0.id in tainted_sql_vars:
-                            orig_line, _, var_name = tainted_sql_vars[arg0.id]
+                            orig_line, query_ast, var_name = tainted_sql_vars[arg0.id]
                             orig_src = lines_by_num.get(orig_line, "")
                             # Skip when bind parameters are passed alongside placeholder markers and no quoted value interpolation
                             if has_bind_params and ("%s" in orig_src or "?" in orig_src) and not re.search(r"['\"]\s*\{", orig_src):
@@ -815,14 +915,20 @@ class SurgicalAnalyzer:
                                 line_str = lines_by_num.get(report_line, f"cursor.execute({var_name})")
                                 indent = len(line_str) - len(line_str.lstrip())
                                 indent_str = " " * indent
-                                fixed = f'{indent_str}# Safe Parameterized Query (Prevents Indirect SQL Injection)\n{indent_str}cursor.execute("SELECT ... WHERE param = ?", (param_value,))'
+                                fixed = synthesize_python_sqli_fix(node, query_ast, indent_str=indent_str, symbol_table=symbol_table)
+                                if not fixed:
+                                    callee = _unparse(node.func)
+                                    fixed = (
+                                        f"{indent_str}# Safe parameterized query (prevents indirect SQL injection)\n"
+                                        f'{indent_str}{callee}("SELECT ... WHERE param = ?", (param,))'
+                                    )
                                 ast_findings.append(PatchFinding(
                                     severity="CRITICAL",
                                     category="Variable-Aliased Indirect SQL Injection (Taint Flow)",
                                     line_number=report_line,
                                     problem_code=line_str.strip(),
                                     fixed_code=fixed.strip(),
-                                    explanation=f"Tainted SQL query constructed dynamically in '{var_name}' at line {orig_line} is passed into execute() without parameterization.",
+                                    explanation=f"Tainted SQL query constructed dynamically in '{var_name}' at line {orig_line} is passed into {node.func.attr}() without parameterization.",
                                     github_suggestion_block=f"```suggestion\n{fixed}\n```",
                                     cwe_id="CWE-89",
                                     language="python"
@@ -852,9 +958,15 @@ class SurgicalAnalyzer:
                                         indent = len(line_str) - len(line_str.lstrip())
                                         indent_str = " " * indent
                                         if re.search(r'(?i)\b(ALTER|DROP|CREATE)\b', combined_sql):
-                                            fixed = f'{indent_str}# SECURE DDL: Validate identifier syntax before DDL execution\n{indent_str}# escape_ident = lambda name: f\'"{{name.replace(chr(34), chr(34)*2)}}"\'\n{indent_str}cursor.execute(f"ALTER TABLE {{safe_ident}} ...")'
+                                            fixed = f'{indent_str}# SECURE DDL: Validate identifier syntax before DDL execution\n{indent_str}# escape_ident = lambda name: f\'"{{name.replace(chr(34), chr(34)*2)}}"\'\n{indent_str}{_unparse(node.func)}(f"ALTER TABLE {{safe_ident}} ...")'
                                         else:
-                                            fixed = f'{indent_str}# Safe Parameterized Query (Prevents SQL Injection)\n{indent_str}cursor.execute("SELECT * FROM table WHERE param = ?", (param_value,))'
+                                            fixed = synthesize_python_sqli_fix(node, arg0, indent_str=indent_str)
+                                            if not fixed:
+                                                callee = _unparse(node.func)
+                                                fixed = (
+                                                    f"{indent_str}# Safe parameterized query (prevents SQL injection)\n"
+                                                    f'{indent_str}{callee}("SELECT ... WHERE param = ?", (param,))'
+                                                )
                                         ast_findings.append(PatchFinding(
                                             severity="CRITICAL",
                                             category="SQL Injection via Dynamic String Formatting",
@@ -874,7 +986,7 @@ class SurgicalAnalyzer:
                 if isinstance(node.func, ast.Attribute) and node.func.attr == "load":
                     if isinstance(node.func.value, ast.Name) and node.func.value.id in ("yaml", "pyyaml"):
                         is_yaml_load = True
-                elif isinstance(node.func, ast.Name) and node.func.id == "yaml_load":
+                elif isinstance(node.func, ast.Name) and (node.func.id == "yaml_load" or (node.func.id == "load" and imports_yaml)):
                     is_yaml_load = True
 
                 if is_yaml_load and node.lineno in changed_line_nums:
@@ -902,12 +1014,15 @@ class SurgicalAnalyzer:
                         line_str = lines_by_num.get(node.lineno, "yaml.load(...)")
                         indent = len(line_str) - len(line_str.lstrip())
                         indent_str = " " * indent
-                        fixed = line_str.replace("yaml.load(", "yaml.safe_load(")
+                        fixed = line_str.replace("yaml.load(", "yaml.safe_load(").replace("pyyaml.load(", "yaml.safe_load(")
+                        if fixed == line_str and isinstance(node.func, ast.Name) and node.func.id == "load":
+                            fixed = re.sub(r"\bload\s*\(", "yaml.safe_load(", line_str, count=1)
                         # Strip Loader argument since yaml.safe_load() does not accept Loader
                         fixed = re.sub(r',\s*Loader\s*=\s*[^,\)]+', '', fixed)
                         fixed = re.sub(r'Loader\s*=\s*[^,\)]+\s*,\s*', '', fixed)
                         if fixed == line_str:
-                            fixed = f"{indent_str}yaml.safe_load(payload)"
+                            arg_src = _unparse(node.args[0]) if node.args else "payload"
+                            fixed = f"{indent_str}yaml.safe_load({arg_src})"
                         ast_findings.append(PatchFinding(
                             severity="CRITICAL",
                             category="Insecure Deserialization via yaml.load()",
@@ -920,11 +1035,25 @@ class SurgicalAnalyzer:
                             language="python"
                         ))
 
-                # Feature 5: Insecure Pickle Deserialization (CWE-502)
+                # Feature 5: Insecure Pickle / Marshal / Dill / Cloudpickle / Jsonpickle / Torch Deserialization (CWE-502)
                 is_pickle = False
-                if isinstance(node.func, ast.Attribute) and node.func.attr in ("load", "loads"):
-                    if isinstance(node.func.value, ast.Name) and node.func.value.id in ("pickle", "_pickle", "cPickle"):
+                deserial_label = "Insecure Deserialization via pickle.loads()"
+                if isinstance(node.func, ast.Attribute):
+                    mod_id = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
+                    if mod_id in ("pickle", "_pickle", "cPickle") and node.func.attr in ("load", "loads"):
                         is_pickle = True
+                    elif mod_id in ("marshal", "dill", "cloudpickle") and node.func.attr in ("load", "loads"):
+                        is_pickle = True
+                        deserial_label = f"Insecure Deserialization via {mod_id}.{node.func.attr}()"
+                    elif mod_id == "shelve" and node.func.attr == "open":
+                        is_pickle = True
+                        deserial_label = "Insecure Deserialization via shelve.open()"
+                    elif mod_id == "jsonpickle" and node.func.attr == "decode":
+                        is_pickle = True
+                        deserial_label = "Insecure Deserialization via jsonpickle.decode()"
+                    elif mod_id in ("pd", "pandas") and node.func.attr == "read_pickle":
+                        is_pickle = True
+                        deserial_label = f"Insecure Deserialization via {mod_id}.read_pickle()"
 
                 if is_pickle and node.lineno in changed_line_nums:
                     has_hmac = bool(re.search(r'\b(?:hmac\.compare_digest|compare_digest|verify_signature|verify_hmac)\b', full_code))
@@ -932,19 +1061,55 @@ class SurgicalAnalyzer:
                         line_str = lines_by_num.get(node.lineno, "pickle.loads(...)")
                         indent = len(line_str) - len(line_str.lstrip())
                         indent_str = " " * indent
+                        arg_src = _unparse(node.args[0]) if node.args else "payload"
+                        if re.match(r"^\s*[a-zA-Z_][a-zA-Z0-9_\.]*\s*=", line_str):
+                            lhs_part = line_str.split("=", 1)[0].strip()
+                            json_line = f"{indent_str}{lhs_part} = json.loads({arg_src})"
+                        else:
+                            json_line = f"{indent_str}json.loads({arg_src})"
                         fixed = (
-                            f"{indent_str}# SECURE: Verify cryptographic signature (HMAC) or replace with json\n"
-                            f"{indent_str}# if not hmac.compare_digest(expected_sig, compute_sig(payload)): raise ValueError('Untrusted payload')\n"
-                            f"{indent_str}import json\n"
-                            f"{indent_str}data = json.loads(payload)"
+                            f"{indent_str}# SECURE: Verify HMAC integrity or replace unsafe deserialization with json.loads\n"
+                            f"{json_line}"
                         )
                         ast_findings.append(PatchFinding(
                             severity="CRITICAL",
-                            category="Insecure Deserialization via pickle.loads()",
+                            category=deserial_label,
                             line_number=node.lineno,
                             problem_code=line_str.strip(),
                             fixed_code=fixed.strip(),
-                            explanation="pickle.loads() allows arbitrary object instantiations via __reduce__, leading directly to remote code execution. Verify integrity with hmac.compare_digest() or replace with json.loads(). Never rely on try/except.",
+                            explanation="Unsafe binary/object deserialization permits arbitrary code execution via __reduce__ or custom object hooks. Replace with json.loads() or verify cryptographic HMAC first.",
+                            github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                            cwe_id="CWE-502",
+                            language="python"
+                        ))
+
+                # Feature 5b: PyTorch Unsafe Weight Deserialization without weights_only=True (CWE-502)
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "load"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "torch"
+                    and node.lineno in changed_line_nums
+                ):
+                    has_safe_weights = any(
+                        kw.arg == "weights_only" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                        for kw in node.keywords
+                    )
+                    if not has_safe_weights:
+                        line_str = lines_by_num.get(node.lineno, "torch.load(...)")
+                        indent = len(line_str) - len(line_str.lstrip())
+                        indent_str = " " * indent
+                        if "weights_only" in line_str:
+                            fixed = re.sub(r"weights_only\s*=\s*False", "weights_only=True", line_str)
+                        else:
+                            fixed = re.sub(r"\)\s*$", ", weights_only=True)", line_str.rstrip())
+                        ast_findings.append(PatchFinding(
+                            severity="CRITICAL",
+                            category="Unsafe PyTorch Model Deserialization (torch.load)",
+                            line_number=node.lineno,
+                            problem_code=line_str.strip(),
+                            fixed_code=fixed.strip(),
+                            explanation="torch.load() uses Python pickle internally by default, allowing RCE on untrusted model checkpoints. Pass weights_only=True.",
                             github_suggestion_block=f"```suggestion\n{fixed}\n```",
                             cwe_id="CWE-502",
                             language="python"
@@ -1030,9 +1195,18 @@ class SurgicalAnalyzer:
                             indent = len(line_str) - len(line_str.lstrip())
                             indent_str = " " * indent
                             if re.search(r'(?i)\b(ALTER|DROP|CREATE)\b', combined):
-                                fixed = f'{indent_str}# SECURE DDL: Validate identifier syntax before executing DDL\n{indent_str}# if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", str(identifier)): raise ValueError("Invalid identifier")\n{indent_str}text("ALTER TABLE ...")'
+                                fixed = f'{indent_str}# SECURE DDL: Validate identifier syntax before executing DDL\n{indent_str}# if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", str(identifier)): raise ValueError("Invalid identifier")\n{indent_str}{_unparse(node.func)}("ALTER TABLE ...")'
                             else:
-                                fixed = f'{indent_str}# Safe Parameterized ORM Query\n{indent_str}text("SELECT * FROM table WHERE id = :id").bindparams(id=safe_value)'
+                                orm_fix = synthesize_python_sqli_fix(node, arg0, indent_str=indent_str, is_orm_text=True)
+                                if orm_fix and isinstance(node.func, ast.Name) and node.func.id == "text" and re.search(r"\btext\s*\(", line_str):
+                                    inner_lines = orm_fix.splitlines()
+                                    inner_call = inner_lines[-1].strip()
+                                    wrapped = re.sub(r"text\s*\([^)]*(?:\([^)]*\)[^)]*)?\)", inner_call, line_str.strip(), count=1)
+                                    fixed = f"{inner_lines[0]}\n{indent_str}{wrapped}"
+                                elif orm_fix:
+                                    fixed = orm_fix
+                                else:
+                                    fixed = f'{indent_str}# Safe parameterized ORM query\n{indent_str}text("SELECT ... WHERE id = :id").bindparams(id=param)'
                             ast_findings.append(PatchFinding(
                                 severity="CRITICAL",
                                 category="Raw SQL Injection in ORM text()/raw()",
@@ -1063,15 +1237,18 @@ class SurgicalAnalyzer:
                                 break
 
                     if has_shell_true and cmd_arg is not None:
-                        if self._is_cmd_sanitized(cmd_arg, sanitized_vars):
+                        resolved_cmd_ast = cmd_arg
+                        if isinstance(cmd_arg, ast.Name) and cmd_arg.id in tainted_expr_vars:
+                            resolved_cmd_ast = tainted_expr_vars[cmd_arg.id][1]
+                        if self._is_cmd_sanitized(cmd_arg, sanitized_vars) and self._is_cmd_sanitized(resolved_cmd_ast, sanitized_vars):
                             sanitized_lines.add(node.lineno)
                         else:
-                            has_dyn = any(isinstance(sub, (ast.JoinedStr, ast.BinOp, ast.Call, ast.FormattedValue, ast.Name)) for sub in ast.walk(cmd_arg))
+                            has_dyn = any(isinstance(sub, (ast.JoinedStr, ast.BinOp, ast.Call, ast.FormattedValue, ast.Name)) for sub in ast.walk(resolved_cmd_ast))
                             if has_dyn:
                                 line_str = lines_by_num.get(node.lineno, "subprocess.run(..., shell=True)")
                                 indent = len(line_str) - len(line_str.lstrip())
                                 indent_str = " " * indent
-                                fixed = f"{indent_str}# Safe Process Execution: shell=False with argument vector\n{indent_str}import shlex\n{indent_str}subprocess.run(shlex.split(safe_command), shell=False, check=True)"
+                                fixed = synthesize_python_cmd_fix(resolved_cmd_ast, indent_str=indent_str, has_shell_true=True)
                                 ast_findings.append(PatchFinding(
                                     severity="CRITICAL",
                                     category="Remote Command Injection via subprocess(shell=True)",
@@ -1092,14 +1269,17 @@ class SurgicalAnalyzer:
 
                 if is_os_cmd and node.lineno in changed_line_nums and node.args:
                     arg0 = node.args[0]
-                    is_pure_static = isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)
-                    if self._is_cmd_sanitized(arg0, sanitized_vars):
+                    resolved_os_ast = arg0
+                    if isinstance(arg0, ast.Name) and arg0.id in tainted_expr_vars:
+                        resolved_os_ast = tainted_expr_vars[arg0.id][1]
+                    is_pure_static = isinstance(resolved_os_ast, ast.Constant) and isinstance(resolved_os_ast.value, str)
+                    if self._is_cmd_sanitized(arg0, sanitized_vars) and self._is_cmd_sanitized(resolved_os_ast, sanitized_vars):
                         sanitized_lines.add(node.lineno)
                     elif not is_pure_static:
                         line_str = lines_by_num.get(node.lineno, f"os.{node.func.attr}(...)")
                         indent = len(line_str) - len(line_str.lstrip())
                         indent_str = " " * indent
-                        fixed = f"{indent_str}# Safe Process Execution: Avoid os.{node.func.attr}(); use subprocess with shlex.split\n{indent_str}import subprocess, shlex\n{indent_str}subprocess.run(shlex.split(safe_command), check=True)"
+                        fixed = synthesize_python_cmd_fix(resolved_os_ast, indent_str=indent_str, has_shell_true=False)
                         ast_findings.append(PatchFinding(
                             severity="CRITICAL",
                             category=f"Command Injection via os.{node.func.attr}",
@@ -1112,16 +1292,183 @@ class SurgicalAnalyzer:
                             language="python"
                         ))
 
+                # Feature 11: Dynamic Code Execution via eval() / exec() (CWE-95)
+                if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec") and node.args and node.lineno in changed_line_nums:
+                    arg0 = node.args[0]
+                    if not isinstance(arg0, ast.Constant):
+                        line_str = lines_by_num.get(node.lineno, f"{node.func.id}(...)")
+                        indent = len(line_str) - len(line_str.lstrip())
+                        indent_str = " " * indent
+                        arg_src = _unparse(arg0)
+                        if node.func.id == "eval":
+                            if re.match(r"^\s*[a-zA-Z_][a-zA-Z0-9_\.]*\s*=", line_str):
+                                lhs = line_str.split("=", 1)[0].strip()
+                                fixed = f"{indent_str}{lhs} = ast.literal_eval({arg_src})"
+                            else:
+                                fixed = f"{indent_str}ast.literal_eval({arg_src})"
+                        else:
+                            fixed = f"{indent_str}# Replace exec() with explicit safe function dispatch\n{indent_str}raise RuntimeError('Dynamic exec() disabled for security')"
+                        ast_findings.append(PatchFinding(
+                            severity="CRITICAL",
+                            category=f"Arbitrary Code Execution via Python {node.func.id}()",
+                            line_number=node.lineno,
+                            problem_code=line_str.strip(),
+                            fixed_code=fixed.strip(),
+                            explanation=f"Calling {node.func.id}() on dynamic expressions executes arbitrary Python bytecode in the host process. Use ast.literal_eval() for data literals or a strict dispatch map.",
+                            github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                            cwe_id="CWE-95",
+                            language="python"
+                        ))
+
+                # Feature 12: TLS Certificate Verification Bypass (CWE-295)
+                if isinstance(node.func, ast.Attribute) and node.lineno in changed_line_nums:
+                    has_verify_false = any(
+                        kw.arg == "verify" and isinstance(kw.value, ast.Constant) and kw.value.value is False
+                        for kw in node.keywords
+                    )
+                    is_unverified_ssl = (
+                        isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "ssl"
+                        and node.func.attr == "_create_unverified_context"
+                    )
+                    if has_verify_false or is_unverified_ssl:
+                        line_str = lines_by_num.get(node.lineno, "verify=False")
+                        indent = len(line_str) - len(line_str.lstrip())
+                        indent_str = " " * indent
+                        if is_unverified_ssl:
+                            fixed = line_str.replace("_create_unverified_context", "create_default_context")
+                        else:
+                            fixed = re.sub(r"verify\s*=\s*False", "verify=True", line_str)
+                        ast_findings.append(PatchFinding(
+                            severity="CRITICAL",
+                            category="Disabled TLS Certificate Verification",
+                            line_number=node.lineno,
+                            problem_code=line_str.strip(),
+                            fixed_code=fixed.strip(),
+                            explanation="Disabling TLS certificate validation exposes outbound HTTPS requests to Man-in-the-Middle (MitM) interception and credential theft.",
+                            github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                            cwe_id="CWE-295",
+                            language="python"
+                        ))
+
+                # Feature 13: Zero-Noise Server-Side Request Forgery / SSRF (CWE-918)
+                is_http_sink = False
+                if isinstance(node.func, ast.Attribute) and node.args and node.lineno in changed_line_nums:
+                    if isinstance(node.func.value, ast.Name) and node.func.value.id in ("requests", "httpx") and node.func.attr in ("get", "post", "put", "delete", "patch", "head", "request"):
+                        is_http_sink = True
+                    elif node.func.attr == "urlopen":
+                        is_http_sink = True
+
+                if is_http_sink and not has_ssrf_guard:
+                    url_idx = 1 if (node.func.attr == "request" and len(node.args) >= 2) else 0
+                    url_arg = node.args[url_idx] if url_idx < len(node.args) else None
+                    for kw in node.keywords:
+                        if kw.arg == "url":
+                            url_arg = kw.value
+                            break
+                    if url_arg is not None and not isinstance(url_arg, ast.Constant):
+                        is_ssrf = False
+                        if isinstance(url_arg, ast.Name):
+                            uid = url_arg.id
+                            if (
+                                uid not in trusted_url_vars
+                                and uid not in sanitized_vars
+                                and (uid in func_param_names or re.search(r"url|uri|endpoint|webhook|callback|target|dest", uid, re.I))
+                            ):
+                                is_ssrf = True
+                        elif isinstance(url_arg, ast.JoinedStr) and url_arg.values:
+                            v0 = url_arg.values[0]
+                            if isinstance(v0, ast.FormattedValue):
+                                if not (isinstance(v0.value, ast.Name) and (v0.value.id in trusted_url_vars or v0.value.id in sanitized_vars)):
+                                    is_ssrf = True
+                            elif isinstance(v0, ast.Constant) and isinstance(v0.value, str):
+                                # Authority itself is dynamic only if string ends right after scheme (http:// or https://)
+                                if re.match(r"^https?://$", v0.value.strip()):
+                                    is_ssrf = True
+                        elif isinstance(url_arg, ast.BinOp) and isinstance(url_arg.op, ast.Add):
+                            left_n = url_arg.left
+                            if isinstance(left_n, ast.Name) and left_n.id not in trusted_url_vars and left_n.id not in sanitized_vars:
+                                is_ssrf = True
+                            elif isinstance(left_n, ast.Constant) and isinstance(left_n.value, str) and re.match(r"^https?://$", left_n.value.strip()):
+                                is_ssrf = True
+
+                        if is_ssrf:
+                            line_str = lines_by_num.get(node.lineno, "requests.get(...)")
+                            indent = len(line_str) - len(line_str.lstrip())
+                            indent_str = " " * indent
+                            url_src = _unparse(url_arg)
+                            fixed = (
+                                f"{indent_str}# Validate scheme & allowlisted hostname before outbound request (prevents SSRF)\n"
+                                f"{indent_str}parsed_u = urllib.parse.urlparse({url_src}); assert parsed_u.scheme in ('https',) and parsed_u.hostname in ALLOWED_HOSTS\n"
+                                f"{indent_str}{line_str.strip()}"
+                            )
+                            ast_findings.append(PatchFinding(
+                                severity="CRITICAL",
+                                category="Server-Side Request Forgery (SSRF)",
+                                line_number=node.lineno,
+                                problem_code=line_str.strip(),
+                                fixed_code=fixed.strip(),
+                                explanation="Untrusted or user-controlled URL passed to outbound HTTP request without host allowlist or private-IP check allows attackers to probe internal networks and cloud metadata endpoints.",
+                                github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                cwe_id="CWE-918",
+                                language="python"
+                            ))
+
+                # Feature 14: AI Agent Dangerous Tooling / Code Execution Flags (CWE-94)
+                if node.lineno in changed_line_nums:
+                    fn_name = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                    has_dangerous_kw = any(
+                        kw.arg in ("allow_dangerous_code", "allow_dangerous_deserialization", "allow_dangerous_requests")
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is True
+                        for kw in node.keywords
+                    )
+                    is_unboxed_agent_tool = fn_name in ("PythonREPLTool", "PythonAstREPLTool", "ShellTool", "BashProcess")
+                    if has_dangerous_kw or is_unboxed_agent_tool:
+                        line_str = lines_by_num.get(node.lineno, f"{fn_name}(...)")
+                        indent = len(line_str) - len(line_str.lstrip())
+                        indent_str = " " * indent
+                        if has_dangerous_kw:
+                            fixed = re.sub(
+                                r"(allow_dangerous_(?:code|deserialization|requests)\s*=\s*)True",
+                                r"\1False",
+                                line_str,
+                            )
+                        else:
+                            fixed = f"{indent_str}# Sandboxed AI agent tool required: disable raw host execution ({fn_name})"
+                        ast_findings.append(PatchFinding(
+                            severity="CRITICAL",
+                            category="Unconstrained AI Agent Tool Code Execution",
+                            line_number=node.lineno,
+                            problem_code=line_str.strip(),
+                            fixed_code=fixed.strip(),
+                            explanation=f"Enabling unconstrained code/shell execution ({fn_name}) allows prompt-injected LLM outputs to execute arbitrary host code.",
+                            github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                            cwe_id="CWE-94",
+                            language="python"
+                        ))
+
         return ast_findings, safely_closed_handles, None, sanitized_lines
 
-    def analyze_file_diff(self, file_diff: ParsedFileDiff) -> List[PatchFinding]:
+    def analyze_file_diff(
+        self,
+        file_diff: ParsedFileDiff,
+        policy: Optional[CustomPolicyConfig] = None
+    ) -> List[PatchFinding]:
         findings: List[PatchFinding] = []
         if file_diff.is_noise:
             return findings
 
+        active_policy = policy if policy is not None else self.policy
+        fname = file_diff.filename_new or file_diff.filename_old or ""
+        norm_fname = fname.replace("\\", "/").lower()
+        if active_policy and active_policy.exclude_paths:
+            if any(ex.lower().strip("/") in norm_fname for ex in active_policy.exclude_paths):
+                return findings
+
         # Detect language
         sample_snippet = " ".join([cl.content for h in file_diff.hunks for cl in h.lines[:20]])
-        lang = self.detect_language(file_diff.filename_new or file_diff.filename_old, sample_snippet)
+        lang = self.detect_language(fname, sample_snippet)
 
         lines_by_num: Dict[int, str] = {}
         changed_line_nums: Set[int] = set()
@@ -1136,8 +1483,16 @@ class SurgicalAnalyzer:
         ast_flagged_lines: Set[int] = set()
         sanitized_lines: Set[int] = set()
 
+        def _load_full_text() -> str:
+            if not getattr(file_diff, 'is_raw_snippet', False) and fname and Path(fname).is_file():
+                try:
+                    return Path(fname).read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    pass
+            max_ln_local = max(lines_by_num.keys()) if lines_by_num else 0
+            return "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln_local + 1)])
+
         if lang == "python":
-            fname = file_diff.filename_new or file_diff.filename_old
             full_code = None
             if not getattr(file_diff, 'is_raw_snippet', False) and fname and Path(fname).is_file():
                 try:
@@ -1156,6 +1511,63 @@ class SurgicalAnalyzer:
             findings.extend(ast_findings)
             for af in ast_findings:
                 ast_flagged_lines.add(af.line_number)
+
+        elif lang == "go":
+            from .polyglot.go_scanner import GoScanner
+            if self._go_scanner is None:
+                self._go_scanner = GoScanner()
+            for gf in self._go_scanner.scan_code(_load_full_text(), file_path=fname or "main.go"):
+                if gf.line_number in changed_line_nums:
+                    indent_str = " " * (len(lines_by_num.get(gf.line_number, "")) - len(lines_by_num.get(gf.line_number, "").lstrip()))
+                    findings.append(PatchFinding(
+                        severity=gf.severity,
+                        category=gf.category,
+                        line_number=gf.line_number,
+                        problem_code=gf.vulnerable_snippet,
+                        fixed_code=gf.remediation_patch,
+                        explanation=gf.explanation,
+                        github_suggestion_block=f"```suggestion\n{indent_str}{gf.remediation_patch}\n```",
+                        cwe_id=gf.cwe_id,
+                        language="go"
+                    ))
+
+        elif lang == "terraform":
+            from .polyglot.terraform_scanner import TerraformScanner
+            if self._tf_scanner is None:
+                self._tf_scanner = TerraformScanner()
+            for tff in self._tf_scanner.scan_code(_load_full_text(), file_path=fname or "main.tf"):
+                if tff.line_number in changed_line_nums:
+                    indent_str = " " * (len(lines_by_num.get(tff.line_number, "")) - len(lines_by_num.get(tff.line_number, "").lstrip()))
+                    findings.append(PatchFinding(
+                        severity=tff.severity,
+                        category=tff.category,
+                        line_number=tff.line_number,
+                        problem_code=tff.vulnerable_snippet,
+                        fixed_code=tff.remediation_patch,
+                        explanation=tff.explanation,
+                        github_suggestion_block=f"```suggestion\n{indent_str}{tff.remediation_patch}\n```",
+                        cwe_id=tff.cwe_id,
+                        language="terraform"
+                    ))
+
+        elif lang == "javascript":
+            from .polyglot.ts_scanner import TSScanner
+            if self._ts_scanner is None:
+                self._ts_scanner = TSScanner()
+            for tf in self._ts_scanner.scan_code(_load_full_text(), file_path=fname or "app.ts"):
+                if tf.line_number in changed_line_nums:
+                    indent_str = " " * (len(lines_by_num.get(tf.line_number, "")) - len(lines_by_num.get(tf.line_number, "").lstrip()))
+                    findings.append(PatchFinding(
+                        severity="CRITICAL" if tf.severity == "HIGH" else tf.severity,
+                        category=tf.category,
+                        line_number=tf.line_number,
+                        problem_code=tf.vulnerable_snippet,
+                        fixed_code=tf.remediation_patch,
+                        explanation=tf.explanation,
+                        github_suggestion_block=f"```suggestion\n{indent_str}{tf.remediation_patch}\n```",
+                        cwe_id=tf.cwe_id,
+                        language="typescript" if (fname or "").lower().endswith((".ts", ".tsx")) else "javascript"
+                    ))
 
         for hunk in file_diff.hunks:
             for changed_line in hunk.lines:
@@ -1258,9 +1670,9 @@ class SurgicalAnalyzer:
                                 continue
                             if not any(sec_val.startswith(p) for p in KNOWN_SECRET_PREFIXES) and calculate_shannon_entropy(sec_val) < 3.2:
                                 continue
-                            fixed = re.sub(
+                            fixed = synthesize_secret_replacement(line_str, language="javascript") or re.sub(
                                 r'=\s*[\"\'][^\"\'\s]+[\"\']',
-                                '= process.env.API_SECRET || ""',
+                                '= process.env.API_SECRET ?? ""',
                                 line_str
                             )
                             findings.append(PatchFinding(
@@ -1279,7 +1691,7 @@ class SurgicalAnalyzer:
                     # 2. JS SQL Injection
                     for pat, label, cwe in self.JS_SQLI_PATTERNS:
                         if re.search(pat, line_str):
-                            fixed = f"{indent_str}// Use parameterized query with placeholder\n{indent_str}db.query('SELECT * FROM users WHERE id = ?', [userId])"
+                            fixed = synthesize_ts_sqli_fix(line_str) or f"{indent_str}// Use parameterized query with placeholder\n{indent_str}db.query('SELECT ... WHERE id = $1', [id])"
                             findings.append(PatchFinding(
                                 severity="SECURITY",
                                 category=label,
@@ -1360,7 +1772,7 @@ class SurgicalAnalyzer:
                         ))
 
                 # ==================== PYTHON RULES ====================
-                else:
+                elif lang == "python":
                     # 1. Py Secrets
                     if not ("sk-00000000" in line_str or "00000000000000000000" in line_str or line_num in ast_flagged_lines):
                         for pat, label, cwe in self.PY_SECRET_PATTERNS:
@@ -1372,9 +1784,9 @@ class SurgicalAnalyzer:
                                     continue
                                 if not any(sec_val.startswith(p) for p in KNOWN_SECRET_PREFIXES) and calculate_shannon_entropy(sec_val) < 3.2:
                                     continue
-                                fixed = re.sub(
+                                fixed = synthesize_secret_replacement(line_str, language="python") or re.sub(
                                     r'\s*=\s*[\"\'][^\"\'\s]+[\"\']',
-                                    ' = os.environ.get("SECRET_KEY", "")',
+                                    ' = os.environ.get("API_SECRET", "")',
                                     line_str
                                 )
                                 findings.append(PatchFinding(
@@ -1412,7 +1824,7 @@ class SurgicalAnalyzer:
                                     else:
                                         if re.search(r'\{[^}]*(?:join\(|\*\s*len\(|_?[A-Z][A-Z0-9_]*|\?|%s)[^}]*\}', line_str):
                                             continue
-                                        fixed = f'{indent_str}# Safe Parameterized Query (Prevents SQL Injection)\n{indent_str}cursor.execute("SELECT * FROM table WHERE id = ?", (user_input,))'
+                                        fixed = f'{indent_str}# Safe parameterized query (prevents SQL injection)\n{indent_str}cursor.execute("SELECT ... WHERE param = ?", (param,))'
                                     findings.append(PatchFinding(
                                         severity="SECURITY",
                                         category=label,
@@ -1431,7 +1843,7 @@ class SurgicalAnalyzer:
                         if not line_str.lstrip().startswith(('fixed =', 'fixed_code =', 'problem_code =', 'line_str =', 'template =', 'code =', '#', '//')):
                             for pat, label, cwe in self.PY_COMMAND_INJECTION_PATTERNS:
                                 if re.search(pat, line_str):
-                                    fixed = f'{indent_str}# Prevent command injection by passing arguments as an array\n{indent_str}subprocess.run(["command", safe_argument], check=True)'
+                                    fixed = f'{indent_str}# Pass discrete argument array to subprocess without shell=True\n{indent_str}subprocess.run(shlex.split(cmd) if isinstance(cmd, str) else cmd, shell=False, check=True)'
                                     findings.append(PatchFinding(
                                         severity="SECURITY",
                                         category=label,
@@ -1568,7 +1980,38 @@ class SurgicalAnalyzer:
                             language="python"
                         ))
 
-        return findings
+        # Evaluate .kavach.yml custom organization rules on changed lines
+        if active_policy and active_policy.rules:
+            for ln in sorted(changed_line_nums):
+                line_str = lines_by_num.get(ln, "")
+                for rule, suggested in evaluate_custom_rules_on_line(line_str, ln, lang, active_policy):
+                    findings.append(PatchFinding(
+                        severity=rule.severity,
+                        category=f"[{rule.id}] {rule.message}",
+                        line_number=ln,
+                        problem_code=line_str.strip(),
+                        fixed_code=suggested.strip(),
+                        explanation=rule.explanation or rule.message,
+                        github_suggestion_block=f"```suggestion\n{suggested}\n```",
+                        cwe_id=rule.cwe_id,
+                        language=lang
+                    ))
+
+        # Apply policy severity overrides and deduplicate by (line_number, cwe_id)
+        deduped: List[PatchFinding] = []
+        seen_keys: Set[Tuple[int, str]] = set()
+        overrides = active_policy.severity_overrides if active_policy else {}
+        for f in findings:
+            key = (f.line_number, str(f.cwe_id or f.category))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            if overrides and f.cwe_id and f.cwe_id.upper() in overrides:
+                f.severity = overrides[f.cwe_id.upper()]
+            deduped.append(f)
+
+        deduped.sort(key=lambda item: item.line_number)
+        return deduped
 
     def generate_pull_request_review(self, file_diffs: List[ParsedFileDiff]) -> Dict[str, Any]:
         all_findings = []
