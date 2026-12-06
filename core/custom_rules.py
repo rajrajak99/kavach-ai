@@ -55,7 +55,9 @@ def _parse_scalar(val: str) -> Any:
         if not inner:
             return []
         return [_parse_scalar(item) for item in inner.split(",")]
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+    if s.startswith('"') and s.endswith('"'):
+        return s[1:-1].replace("\\\\", "\\")
+    if s.startswith("'") and s.endswith("'"):
         return s[1:-1]
     low = s.lower()
     if low == "true":
@@ -177,6 +179,7 @@ def load_custom_policy(config_path: Optional[str] = None, start_path: Optional[P
         if sev == "HIGH":
             sev = "CRITICAL"
 
+        fix_val = item.get("suggestion") if item.get("suggestion") is not None else item.get("fix")
         rule_id = str(item.get("id") or f"CUSTOM-{idx:03d}").strip()
         rules.append(
             CustomRule(
@@ -186,7 +189,7 @@ def load_custom_policy(config_path: Optional[str] = None, start_path: Optional[P
                 cwe_id=str(item.get("cwe_id") or rule_id).strip(),
                 message=str(item.get("message") or f"Custom policy rule triggered: {rule_id}").strip(),
                 languages=langs,
-                suggestion=str(item["suggestion"]) if item.get("suggestion") is not None else None,
+                suggestion=str(fix_val) if fix_val is not None else None,
                 explanation=str(item["explanation"]) if item.get("explanation") is not None else None,
             )
         )

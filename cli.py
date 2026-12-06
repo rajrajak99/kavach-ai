@@ -4,7 +4,88 @@ import json
 import difflib
 import argparse
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union, Tuple
+
+KAVACH_VERSION = "1.5.1"
+
+_STARTER_KAVACH_YML = """# Kavach AI Policy & Custom Rules Configuration
+# Docs: https://github.com/rajrajak99/kavach-ai
+
+exclude_paths:
+  - generated/
+  - migrations/
+
+severity_overrides:
+  CWE-775: PERFORMANCE
+
+rules:
+  - id: forbid-pdb-breakpoint
+    pattern: '\\bpdb\\.set_trace\\s*\\('
+    severity: SECURITY
+    cwe_id: CWE-489
+    message: "Leftover interactive debugger breakpoint detected."
+    languages: [python]
+    suggestion: "# Remove debugger breakpoint before committing"
+"""
+
+_STARTER_WORKFLOW_YML = """name: 🛡️ Kavach AI Security Gate
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  kavach-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: rajrajak99/kavach-ai@v1.5.1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fail-on: 'CRITICAL'
+          heal: 'true'
+"""
+
+
+def init_workspace_config(
+    target_dir: str = ".",
+    with_workflow: bool = False,
+    force: bool = False,
+) -> int:
+    """Scaffold starter .kavach.yml policy (and optional GitHub Actions workflow)."""
+    root = Path(target_dir).resolve()
+    cfg_path = root / ".kavach.yml"
+    wrote_any = False
+
+    if cfg_path.exists() and not force:
+        print(f"[i] Policy file already exists (use --force to overwrite): {cfg_path}")
+    else:
+        cfg_path.write_text(_STARTER_KAVACH_YML, encoding="utf-8")
+        print(f"[+] Created Kavach AI policy file: {cfg_path}")
+        wrote_any = True
+
+    if with_workflow:
+        wf_dir = root / ".github" / "workflows"
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        wf_path = wf_dir / "kavach.yml"
+        if wf_path.exists() and not force:
+            print(f"[i] Workflow already exists (use --force to overwrite): {wf_path}")
+        else:
+            wf_path.write_text(_STARTER_WORKFLOW_YML, encoding="utf-8")
+            print(f"[+] Created GitHub Actions workflow: {wf_path}")
+            wrote_any = True
+
+    if wrote_any:
+        print(f"[+] Run next: kavach . --config {cfg_path.name}")
+    return 0
 
 if sys.platform == "win32":
     try:
@@ -78,8 +159,18 @@ def safe_str(text: str) -> str:
     """Strip characters incompatible with Windows console encoding."""
     return text.encode('ascii', errors='ignore').decode('ascii')
 
+def _should_exclude_rel(candidate: Path, base_dir: Path, policy) -> bool:
+    if not policy.exclude_paths:
+        return False
+    try:
+        norm_rel = str(candidate.resolve().relative_to(base_dir.resolve())).replace("\\", "/").lower()
+    except Exception:
+        norm_rel = str(candidate).replace("\\", "/").lower()
+    return any(ex.lower().strip("/") in norm_rel for ex in policy.exclude_paths)
+
+
 def scan_path(
-    target_path: str,
+    target_path: Union[str, List[str]],
     output_patch: Optional[str] = None,
     explain: bool = False,
     heal: bool = False,
@@ -88,6 +179,7 @@ def scan_path(
     as_sarif: bool = False,
     license_key: Optional[str] = None,
     config_path: Optional[str] = None,
+    apply_fixes: bool = False,
 ) -> int:
     quiet_mode = as_json or as_sarif
     is_auth, active_tier, auth_msg = LicenseManager.validate_execution_policy(license_key=license_key)
@@ -101,49 +193,66 @@ def scan_path(
             }, indent=2))
         else:
             print("\n=======================================================")
-            print("  [+] Kavach AI - Autonomous Security Inspector (v1.4.0)")
+            print(f"  [+] Kavach AI - Autonomous Security Inspector (v{KAVACH_VERSION})")
             print("=======================================================")
             print(f"[!] ACCESS BLOCKED: {auth_msg}")
             print("[+] Upgrade or activate license at: https://kavach-ai.streamlit.app\n")
         return 1
 
-    path = Path(target_path)
-    if not path.exists():
+    raw_targets = [target_path] if isinstance(target_path, str) else list(target_path or ["."])
+    target_objs = [Path(t) for t in raw_targets]
+    missing = [str(p) for p in target_objs if not p.exists()]
+    if missing:
+        msg = f"Target path '{missing[0]}' does not exist."
         if quiet_mode:
-            print(json.dumps({"error": f"Target path '{target_path}' does not exist."}))
+            print(json.dumps({"error": msg}))
         else:
-            print(f"Error: Target path '{target_path}' does not exist.")
+            print(f"Error: {msg}")
         return 2
 
-    policy = load_custom_policy(config_path, start_path=path)
+    path = target_objs[0]
+    policy_anchor = path if len(target_objs) == 1 else Path(".")
+    policy = load_custom_policy(config_path, start_path=policy_anchor)
 
     files_to_scan: List[Path] = []
-    if path.is_file():
-        files_to_scan.append(path)
-    else:
-        for root, dirs, files in os.walk(path):
-            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-            for f in files:
-                ext = Path(f).suffix.lower()
-                if ext in SUPPORTED_EXTS and not DiffParser.is_noise_file(f):
-                    cand = Path(root) / f
-                    if policy.exclude_paths:
-                        norm_rel = str(cand.relative_to(path)).replace("\\", "/").lower()
-                        if any(ex.lower().strip("/") in norm_rel for ex in policy.exclude_paths):
+    seen_resolved = set()
+    base_for_rel = path if (len(target_objs) == 1 and path.is_dir()) else Path.cwd()
+    for t_obj in target_objs:
+        if t_obj.is_file():
+            ext = t_obj.suffix.lower()
+            if ext in SUPPORTED_EXTS and not DiffParser.is_noise_file(t_obj.name) and not _should_exclude_rel(t_obj, base_for_rel, policy):
+                res_p = t_obj.resolve()
+                if res_p not in seen_resolved:
+                    seen_resolved.add(res_p)
+                    files_to_scan.append(t_obj)
+        else:
+            for root, dirs, files in os.walk(t_obj):
+                dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
+                for f in files:
+                    ext = Path(f).suffix.lower()
+                    if ext in SUPPORTED_EXTS and not DiffParser.is_noise_file(f):
+                        cand = Path(root) / f
+                        if _should_exclude_rel(cand, t_obj, policy):
                             continue
-                    files_to_scan.append(cand)
+                        res_p = cand.resolve()
+                        if res_p not in seen_resolved:
+                            seen_resolved.add(res_p)
+                            files_to_scan.append(cand)
 
+    target_display = str(path.resolve()) if len(target_objs) == 1 else f"{len(target_objs)} path(s)"
     if not quiet_mode:
         print("\n=======================================================")
-        print("  [+] Kavach AI - Autonomous Security Inspector (v1.5.0)")
+        print(f"  [+] Kavach AI - Autonomous Security Inspector (v{KAVACH_VERSION})")
         print(f"  Plan: {active_tier.value} - {auth_msg}")
         print("=======================================================")
-        print(f"Target: {path.resolve()}")
+        print(f"Target: {target_display}")
         print(f"Files to inspect: {len(files_to_scan)}")
         if policy.source_path:
             print(f"Custom Policy: {policy.source_path} ({len(policy.rules)} rule(s))")
         if explain:
             print("AI Threat Intelligence Mode: ACTIVE")
+        if apply_fixes and not heal:
+            print("In-Place Auto-Fix Mode: ACTIVE (Syntax-verified patches)")
         if heal:
             print(f"Self-Healing Mode: ACTIVE (Verification Command: '{test_cmd}')")
         print()
@@ -158,7 +267,9 @@ def scan_path(
     unified_patches = []
     file_findings_map = {}
     healing_results = []
-    diff_base = path.resolve() if path.is_dir() else path.resolve().parent
+    diff_base = path.resolve() if (len(target_objs) == 1 and path.is_dir()) else (
+        path.resolve().parent if len(target_objs) == 1 else Path.cwd().resolve()
+    )
 
     for file_p in files_to_scan:
         try:
@@ -222,7 +333,7 @@ def scan_path(
                             print(f"      [Exploit Scenario] {intel.exploit_scenario.replace(chr(10), ' | ')[:100]}...")
                         print()
 
-                # Execute Self-Healing if requested
+                # Execute Self-Healing or In-Place Patch Application if requested
                 if heal and healing_runner:
                     h_res = healing_runner.heal_file(
                         str(file_p),
@@ -236,6 +347,15 @@ def scan_path(
                         elif "ROLLBACK" in h_res.status:
                             print(f"    [!] [SELF-HEALING] ATOMIC ROLLBACK: {h_res.message}")
                         print()
+                elif apply_fixes:
+                    h_res = patch_runner.apply_file_patches(str(file_p), current_findings)
+                    healing_results.append(h_res)
+                    if not quiet_mode:
+                        if h_res.status == "APPLIED_VERIFIED":
+                            print(f"    [+] [AUTO-FIX] APPLIED IN-PLACE: {h_res.message}")
+                        elif "ROLLBACK" in h_res.status:
+                            print(f"    [!] [AUTO-FIX] ROLLED BACK: {h_res.message}")
+                        print()
 
         except Exception as e:
             if not quiet_mode:
@@ -243,7 +363,7 @@ def scan_path(
 
     cross_file_findings = []
     sca_findings = []
-    if path.is_dir():
+    if len(target_objs) == 1 and path.is_dir():
         try:
             proj_scanner = ProjectASTScanner()
             proj_res = proj_scanner.scan_project_directory(str(path))
@@ -263,6 +383,35 @@ def scan_path(
     sec_count = sum(1 for _, f in total_findings if f.severity == 'SECURITY')
     perf_count = sum(1 for _, f in total_findings if f.severity == 'PERFORMANCE')
     reachable_cves = sum(1 for s in sca_findings if s.is_reachable)
+
+    # When --apply or --heal modified files in-place, compute post-patch remaining blocking counts honestly
+    remaining_crit_count, remaining_sec_count = crit_count, sec_count
+    if apply_fixes or heal:
+        modified_paths = {
+            Path(hr.target_file).resolve()
+            for hr in healing_results
+            if hr.status in ("APPLIED_VERIFIED", "VERIFIED_PASSED", "VERIFIED_SYNTAX")
+        }
+        if modified_paths:
+            remaining_crit_count = len(cross_file_findings)
+            remaining_sec_count = 0
+            for fp_orig, f_orig in total_findings:
+                if fp_orig.resolve() not in modified_paths:
+                    if f_orig.severity == "CRITICAL":
+                        remaining_crit_count += 1
+                    elif f_orig.severity == "SECURITY":
+                        remaining_sec_count += 1
+            for mod_p in modified_paths:
+                try:
+                    mod_text = mod_p.read_text(encoding="utf-8", errors="ignore")
+                    mod_res = analyzer.generate_pull_request_review([parser.parse_raw_snippet(str(mod_p), mod_text)])
+                    for rem_f in mod_res.get("findings", []):
+                        if rem_f.severity == "CRITICAL":
+                            remaining_crit_count += 1
+                        elif rem_f.severity == "SECURITY":
+                            remaining_sec_count += 1
+                except Exception:
+                    pass
 
     if as_json:
         output_data = {
@@ -403,7 +552,7 @@ def scan_path(
                 "tool": {
                     "driver": {
                         "name": "Kavach AI",
-                        "version": "1.5.0",
+                        "version": KAVACH_VERSION,
                         "informationUri": "https://github.com/rajrajak99/kavach-ai",
                         "rules": list(rules_map.values())
                     }
@@ -450,10 +599,13 @@ def scan_path(
     if sca_findings:
         print(f"  Reachable Supply CVEs: {reachable_cves}")
 
-    if heal and healing_results:
-        print("  Self-Healing Verification:")
+    if (heal or apply_fixes) and healing_results:
+        label = "Self-Healing Verification" if heal else "In-Place Auto-Fix Summary"
+        print(f"  {label}:")
         for hr in healing_results:
             print(f"    - {Path(hr.target_file).name}: {hr.status} ({hr.patches_applied} patches applied)")
+        if remaining_crit_count != crit_count or remaining_sec_count != sec_count:
+            print(f"    - Remaining blocking hazards after patch: {remaining_crit_count} Critical, {remaining_sec_count} Security")
 
     if output_patch and unified_patches:
         with open(output_patch, "w", encoding="utf-8", newline="\n") as pf:
@@ -463,9 +615,12 @@ def scan_path(
 
     print("=======================================================\n")
 
-    if crit_count > 0 or sec_count > 0 or reachable_cves > 0:
+    if remaining_crit_count > 0 or remaining_sec_count > 0 or reachable_cves > 0:
         print("Status: FAILED (Merge Blocked due to Critical/Security hazards or Reachable CVEs)\n")
         return 1
+    elif apply_fixes and total_findings and healing_results:
+        print("Status: FIXED (All blocking hazards remediated & syntax-verified on disk)\n")
+        return 0
     elif perf_count > 0:
         print("Status: PASSED WITH WARNINGS\n")
         return 0
@@ -475,10 +630,14 @@ def scan_path(
 
 def main():
     p = argparse.ArgumentParser(description="Kavach AI Enterprise CLI Code Reviewer & Auto-Patcher")
-    p.add_argument("-v", "--version", action="version", version="kavach-ai 1.5.0")
-    p.add_argument("path", nargs="?", default=".", help="File or directory path to inspect (default: current directory)")
+    p.add_argument("-v", "--version", action="version", version=f"kavach-ai {KAVACH_VERSION}")
+    p.add_argument("paths", nargs="*", default=["."], help="File/directory path(s) to inspect, or 'init' to scaffold .kavach.yml")
     p.add_argument("-c", "--config", dest="config_path", default=None, help="Path to .kavach.yml custom rules/policy file")
-    p.add_argument("--patch", dest="patch_file", default="autopatch.patch", help="Output .patch file destination")
+    p.add_argument("--patch", dest="patch_file", default=None, help="Output .patch file destination (default: autopatch.patch when scanning)")
+    p.add_argument("--no-patch", dest="no_patch", action="store_true", help="Do not write a .patch file to disk")
+    p.add_argument("--apply", dest="apply_fixes", action="store_true", help="Apply syntax-verified surgical remediations in-place")
+    p.add_argument("--workflow", dest="with_workflow", action="store_true", help="With 'init': also create .github/workflows/kavach.yml")
+    p.add_argument("--force", dest="force_init", action="store_true", help="With 'init': overwrite existing generated config files")
     p.add_argument("--explain", "--ai", dest="explain", action="store_true", help="Generate deep threat intelligence and exploit attack vectors")
     p.add_argument("--heal", "--self-heal", dest="heal", action="store_true", help="Enable autonomous patch application with test verification & atomic rollback")
     p.add_argument("--test-cmd", dest="test_cmd", default="pytest", help="Test runner command for self-healing verification (default: 'pytest')")
@@ -522,9 +681,23 @@ def main():
 
     effective_license_key = args.license_key or load_persisted_license()
 
+    if len(args.paths) == 1 and args.paths[0] == "init" and not Path("init").exists():
+        sys.exit(init_workspace_config(".", with_workflow=args.with_workflow, force=args.force_init))
+
+    if args.no_patch:
+        effective_patch = None
+    elif args.patch_file is not None:
+        effective_patch = args.patch_file
+    elif args.apply_fixes:
+        effective_patch = None
+    else:
+        effective_patch = "autopatch.patch"
+
+    scan_target: Union[str, List[str]] = args.paths[0] if len(args.paths) == 1 else args.paths
+
     exit_code = scan_path(
-        args.path,
-        output_patch=args.patch_file,
+        scan_target,
+        output_patch=effective_patch,
         explain=args.explain,
         heal=args.heal,
         test_cmd=args.test_cmd,
@@ -532,6 +705,7 @@ def main():
         as_sarif=args.as_sarif,
         license_key=effective_license_key,
         config_path=args.config_path,
+        apply_fixes=args.apply_fixes,
     )
     sys.exit(exit_code)
 

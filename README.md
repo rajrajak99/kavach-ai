@@ -9,7 +9,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/rajrajak99/kavach-ai?style=social)](https://github.com/rajrajak99/kavach-ai/stargazers)
 [![Release](https://img.shields.io/github/v/release/rajrajak99/kavach-ai?color=purple)](https://github.com/rajrajak99/kavach-ai/releases)
 [![CI Status](https://github.com/rajrajak99/kavach-ai/actions/workflows/kavach.yml/badge.svg)](https://github.com/rajrajak99/kavach-ai/actions)
-[![Tests: 142/142 Passing](https://img.shields.io/badge/Tests-142%2F142%20Passing-brightgreen.svg)](tests/)
+[![Tests: 145/145 Passing](https://img.shields.io/badge/Tests-145%2F145%20Passing-brightgreen.svg)](tests/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://python.org)
 [![Web Console](https://img.shields.io/badge/Web%20Console-Live%20(Next.js)-brightgreen.svg)](https://kavach-security.vercel.app)
@@ -34,7 +34,7 @@ python cli.py samples/enterprise_vulnerable_system.py
 
 ```text
 =======================================================
-  [+] Kavach AI - Autonomous Security Inspector (v1.5.0)
+  [+] Kavach AI - Autonomous Security Inspector (v1.5.1)
   Plan: FREE - Authorized under FREE Tier (Unlimited Public Repositories).
 =======================================================
 Target: .../kavach-ai/samples/enterprise_vulnerable_system.py
@@ -96,9 +96,9 @@ Measured locally on Windows 11 (`python scripts/benchmark_local.py`):
 
 | Target | Files | Lines (LOC) | Pure AST Time | End-to-End CLI Wall Time | Findings |
 |---|---|---|---|---|---|
-| `samples/enterprise_vulnerable_system.py` | 1 | 1,510 | 199.9 ms (7,552 LOC/s) | 0.678 s (exit `1`) | 9 issues detected |
-| `samples/test_network.cpp` | 1 | 24 | — | 0.486 s (exit `1`) | 4 issues detected |
-| `core/` (Kavach AI's own core modules) | 23 | 6,760 | 949.2 ms (7,122 LOC/s) | 2.650 s (exit `0`) | 0 findings (`PASSED`) |
+| `samples/enterprise_vulnerable_system.py` | 1 | 1,510 | 204.3 ms (7,391 LOC/s) | 0.748 s (exit `1`) | 9 issues detected |
+| `samples/test_network.cpp` | 1 | 24 | — | 0.574 s (exit `1`) | 4 issues detected |
+| `core/` (Kavach AI's own core modules) | 23 | 6,863 | 1,089.9 ms (6,297 LOC/s) | 2.976 s (exit `0`) | 0 findings (`PASSED`) |
 
 *Timings vary by CPU speed, filesystem cache, and Python startup overhead.*
 
@@ -137,11 +137,14 @@ jobs:
           python-version: '3.11'
 
       - name: Run Kavach AI Security Gate
-        uses: rajrajak99/kavach-ai@main
+        uses: rajrajak99/kavach-ai@v1.5.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: 'CRITICAL'
           heal: 'true'
+          # Optional: custom .kavach.yml rules & SARIF upload for GitHub Security tab
+          # config: '.kavach.yml'
+          # sarif-file: 'kavach.sarif'
 ```
 
 ### What the CI Bot Does on Pull Requests:
@@ -171,8 +174,12 @@ jobs:
 ## 🧰 CLI Reference & Local Workstation
 
 ```bash
-# Scan a directory or file and write autopatch.patch
+# Scaffold starter .kavach.yml policy (+ optional GitHub Actions workflow)
+python cli.py init --workflow
+
+# Scan a directory/files and write unified git-apply patch (or apply in-place)
 python cli.py ./path/to/repo --patch kavach.patch
+python cli.py ./path/to/repo --apply
 
 # Emit JSON or SARIF 2.1.0 for CI / GitHub Code Scanning
 python cli.py ./path/to/repo --json
@@ -186,6 +193,16 @@ python cli.py ./path/to/repo --heal --test-cmd "pytest"
 # Optional: Launch the local Streamlit review UI
 pip install -e ".[ui]"
 streamlit run app.py
+```
+
+Or block secrets, SQLi, and RCE locally on every `git commit` via **pre-commit** (`.pre-commit-config.yaml`):
+
+```yaml
+repos:
+  - repo: https://github.com/rajrajak99/kavach-ai
+    rev: v1.5.1
+    hooks:
+      - id: kavach-ai
 ```
 
 ---
@@ -214,9 +231,10 @@ streamlit run app.py
 
 ```text
 kavach-ai/
-├── action.yml                      # Composite GitHub Action definition
+├── action.yml                      # Fast lightweight composite GitHub Action definition
+├── .pre-commit-hooks.yaml          # Pre-commit hook definition (id: kavach-ai)
 ├── ci_bot.py                       # PR diff scanner & GitHub PR comment bot
-├── cli.py                          # Terminal CLI scanner (--json, --sarif, --patch, --heal)
+├── cli.py                          # Terminal CLI (init, --apply, --json, --sarif, --patch, --heal)
 ├── app.py                          # Optional Streamlit local UI
 ├── core/
 │   ├── diff_parser.py              # Unified git diff & hunk parser + noise filtering
@@ -234,8 +252,9 @@ kavach-ai/
 │   └── vulnerable_samples.py
 ├── scripts/
 │   └── benchmark_local.py          # Reproducible local AST & CLI benchmark
-├── tests/                          # Pytest test suite (142 tests)
+├── tests/                          # Pytest test suite (145 tests)
 ├── pyproject.toml
+├── setup.py
 └── LICENSE                         # Apache License 2.0
 ```
 

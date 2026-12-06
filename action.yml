@@ -22,6 +22,14 @@ inputs:
     description: 'Test command to execute for regression safety (e.g. pytest, npm test)'
     required: false
     default: 'pytest'
+  config:
+    description: 'Optional path to .kavach.yml custom rules and policy configuration'
+    required: false
+    default: ''
+  sarif-file:
+    description: 'Optional file path to export SARIF 2.1.0 findings for GitHub Code Scanning'
+    required: false
+    default: ''
   license-key:
     description: 'Kavach AI License Key (required for private repos and organizations)'
     required: false
@@ -33,30 +41,39 @@ runs:
       uses: actions/setup-python@v5
       with:
         python-version: '3.11'
-    - name: Install dependencies
+    - name: Install lightweight CI dependencies
       shell: bash
       run: |
         python -m pip install --upgrade pip
-        if [ -f "${{ github.action_path }}/requirements.txt" ]; then
-          pip install -r "${{ github.action_path }}/requirements.txt"
-        else
-          pip install requests cryptography pyyaml
-        fi
+        pip install "requests>=2.28.0" "cryptography>=41.0.0" "pyyaml>=6.0"
     - name: Run Kavach AI CI Gate
       shell: bash
       env:
+        PYTHONPATH: ${{ github.action_path }}
         GITHUB_TOKEN: ${{ inputs.github-token || github.token }}
         KAVACH_LICENSE_KEY: ${{ inputs.license-key }}
         INPUT_SCAN_PATH: ${{ inputs.scan-path }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_HEAL: ${{ inputs.heal }}
         INPUT_TEST_CMD: ${{ inputs.test-cmd }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
-        HEAL_ARGS=()
-        if [ "$INPUT_HEAL" = "true" ]; then
-          HEAL_ARGS=(--heal --test-cmd "$INPUT_TEST_CMD")
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          SARIF_ARGS=()
+          if [ -n "$INPUT_CONFIG" ]; then
+            SARIF_ARGS+=(--config "$INPUT_CONFIG")
+          fi
+          python "${{ github.action_path }}/cli.py" "$INPUT_SCAN_PATH" --sarif "${SARIF_ARGS[@]}" > "$INPUT_SARIF_FILE" || true
         fi
-        python "${{ github.action_path }}/ci_bot.py" --path "$INPUT_SCAN_PATH" --fail-on "$INPUT_FAIL_ON" "${HEAL_ARGS[@]}"
+        BOT_ARGS=(--path "$INPUT_SCAN_PATH" --fail-on "$INPUT_FAIL_ON")
+        if [ -n "$INPUT_CONFIG" ]; then
+          BOT_ARGS+=(--config "$INPUT_CONFIG")
+        fi
+        if [ "$INPUT_HEAL" = "true" ]; then
+          BOT_ARGS+=(--heal --test-cmd "$INPUT_TEST_CMD")
+        fi
+        python "${{ github.action_path }}/ci_bot.py" "${BOT_ARGS[@]}"
 branding:
   icon: 'shield'
   color: 'purple'

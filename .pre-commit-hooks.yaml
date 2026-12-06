@@ -1,0 +1,8 @@
+- id: kavach-ai
+  name: Kavach AI Security Gate
+  description: Fast offline AST security & secret scanner blocking high-signal CWEs before git commit.
+  entry: kavach
+  args: ["--no-patch"]
+  language: python
+  files: \.(py|js|jsx|ts|tsx|mjs|cjs|go|cpp|cc|cxx|h|hpp|c|tf|tfvars)$
+  require_serial: false

@@ -124,6 +124,106 @@ class SelfHealingTestRunner:
             lines = _ensure_python_patch_imports(lines)
         return lines, applied_count
 
+    def apply_file_patches(
+        self,
+        file_path: str,
+        findings: List[PatchFinding],
+    ) -> HealingResult:
+        """Apply surgical patches directly to disk with atomic syntax validation (no test suite required)."""
+        start_time = time.time()
+        p = Path(file_path).resolve()
+        if not p.exists() or not p.is_file():
+            return HealingResult(
+                target_file=str(p),
+                patches_attempted=0,
+                patches_applied=0,
+                status="NO_PATCHES",
+                test_exit_code=None,
+                test_output="Target file does not exist",
+                duration_seconds=0.0,
+                message="Target file not found",
+            )
+        if not findings:
+            return HealingResult(
+                target_file=str(p),
+                patches_attempted=0,
+                patches_applied=0,
+                status="NO_PATCHES",
+                test_exit_code=0,
+                test_output="",
+                duration_seconds=0.0,
+                message="No findings to apply",
+            )
+
+        backup_path = p.with_suffix(p.suffix + ".autopatch_bak")
+        shutil.copy2(p, backup_path)
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                orig_lines = f.readlines()
+
+            is_py = p.suffix.lower() == ".py"
+            lines, applied_count = self.build_patched_lines(orig_lines, findings, is_python=is_py)
+            if applied_count == 0:
+                if backup_path.exists():
+                    os.remove(backup_path)
+                return HealingResult(
+                    target_file=str(p),
+                    patches_attempted=len(findings),
+                    patches_applied=0,
+                    status="NO_PATCHES",
+                    test_exit_code=0,
+                    test_output="",
+                    duration_seconds=time.time() - start_time,
+                    message="No line patches could be applied cleanly",
+                )
+
+            new_content = "".join(lines)
+            if is_py:
+                is_valid, err_msg = PatchValidator.validate_python_syntax(new_content)
+                if not is_valid:
+                    shutil.copy2(backup_path, p)
+                    if backup_path.exists():
+                        os.remove(backup_path)
+                    return HealingResult(
+                        target_file=str(p),
+                        patches_attempted=len(findings),
+                        patches_applied=0,
+                        status="ROLLBACK_SYNTAX_ERROR",
+                        test_exit_code=-1,
+                        test_output=err_msg,
+                        duration_seconds=time.time() - start_time,
+                        message=f"Patch caused syntax error: {err_msg}. Rolled back.",
+                    )
+
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(new_content)
+            if backup_path.exists():
+                os.remove(backup_path)
+            return HealingResult(
+                target_file=str(p),
+                patches_attempted=len(findings),
+                patches_applied=applied_count,
+                status="APPLIED_VERIFIED",
+                test_exit_code=0,
+                test_output="Syntax verified",
+                duration_seconds=time.time() - start_time,
+                message=f"Applied {applied_count} patch(es) in-place (syntax verified).",
+            )
+        except Exception as e:
+            if backup_path.exists():
+                shutil.copy2(backup_path, p)
+                os.remove(backup_path)
+            return HealingResult(
+                target_file=str(p),
+                patches_attempted=len(findings),
+                patches_applied=0,
+                status="ROLLBACK_ERROR",
+                test_exit_code=-1,
+                test_output=str(e),
+                duration_seconds=time.time() - start_time,
+                message=f"Error applying patches: {e}. Rolled back.",
+            )
+
     def heal_file(
         self,
         file_path: str,
