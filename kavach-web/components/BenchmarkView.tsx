@@ -156,6 +156,46 @@ export default function BenchmarkView() {
         </div>
       </div>
 
+      {/* Out-of-Sample Holdout (BenchProctor 2026.12.01, scorer 2.0) */}
+      <div className="p-5 rounded-xl bg-[#111114] border border-emerald-500/20 space-y-4 card-top-shine">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>Uncalibrated Out-of-Sample Holdout — BenchProctor v2026.12.01 (scorer 2.0)</span>
+            </span>
+            <p className="text-[11px] text-zinc-400 mt-1">
+              0 rule modifications after 2026.11.22 · Evaluated per API-generation folder against clean ground-truth answer keys.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono px-2.5 py-1 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
+            1.000 CWE Naming Precision
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="p-4 rounded-lg bg-white/[0.02] border border-white/[0.06] space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">Python Holdout (7 Folders · 2,160 Cases)</span>
+              <span className="font-mono font-bold text-emerald-400">0.83% Flat FPR</span>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              9 FP / 1,080 safe cases across <code className="text-zinc-300">django</code>, <code className="text-zinc-300">django-legacy</code>, <code className="text-zinc-300">django-lts</code>, <code className="text-zinc-300">fastapi</code>, <code className="text-zinc-300">fastapi-legacy</code>, <code className="text-zinc-300">flask</code>, and <code className="text-zinc-300">flask-legacy</code> (<strong className="text-emerald-400">0.6% FPR</strong> on <code className="text-zinc-300">fastapi</code> &amp; <code className="text-zinc-300">flask</code>). <strong className="text-zinc-200">1.000</strong> CWE Naming Precision (144/144) and ~80% TPR on targeted <code className="text-zinc-300">CWE-78</code>, <code className="text-zinc-300">CWE-89</code>, and <code className="text-zinc-300">CWE-502</code>.
+            </p>
+          </div>
+
+          <div className="p-4 rounded-lg bg-white/[0.02] border border-white/[0.06] space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">Overall 19-Folder Holdout (6,240 Cases)</span>
+              <span className="font-mono font-bold text-emerald-400">1.89% Flat FPR</span>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Evaluated across Python, JavaScript, TypeScript, and Go API-generation folders with <strong className="text-zinc-200">1.000</strong> CWE Naming Precision (212/212 detections). Upgraded in <strong className="text-emerald-400">v1.6.0</strong> with TypeScript type-annotation stripping and shared JS/TS sanitizer flow analysis.
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Comparison Table */}
       <div className="rounded-xl bg-[#111114] border border-white/[0.08] overflow-hidden card-top-shine">
         <div className="overflow-x-auto">

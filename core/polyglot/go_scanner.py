@@ -1,14 +1,17 @@
 """
 Kavach AI — High-Speed Go AST & Taint Security Scanner
 Detects SQL Injection (CWE-89), OS Command Injection (CWE-78),
-and Hardcoded Secrets (CWE-798) in Go (.go) source files.
+Path Traversal (CWE-22), Open Redirect (CWE-601), SSRF (CWE-918),
+XSS (CWE-79), Weak Crypto/Hash/Random (CWE-327/328/330),
+Insecure Cookie (CWE-614), LDAP Injection (CWE-90), and Hardcoded Secrets (CWE-798).
 """
 
 import re
-from typing import List, Dict, Any, Optional
+from typing import List, Set
 from dataclasses import dataclass
 
 from core.remediation import synthesize_secret_replacement, synthesize_go_sqli_fix
+
 
 @dataclass
 class GoFinding:
@@ -21,15 +24,143 @@ class GoFinding:
     vulnerable_snippet: str
     remediation_patch: str
 
+
+_DANGEROUS_CHARS = ("'", '"', ";", "--", "/*", "&", "`", "$(", "${", "\n", "\r", "\x00")
+
+
+def _is_safe_pattern(pat: str) -> bool:
+    return not any(c in pat for c in _DANGEROUS_CHARS)
+
+
+def extract_go_sanitized_vars(code: str) -> Set[str]:
+    """
+    Extract Go variables protected by numeric conversions, regex allowlists,
+    map/switch allowlists, filepath.Base, html.EscapeString, or ldap.EscapeFilter.
+    """
+    sanitized: Set[str] = set()
+    lines = code.splitlines()
+
+    # 1. Numeric conversions: x, err := strconv.Atoi(y) / ParseInt / ParseFloat
+    for m in re.finditer(
+        r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:,\s*[a-zA-Z_][a-zA-Z0-9_]*)?\s*:?=\s*strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat)\s*\(",
+        code,
+    ):
+        sanitized.add(m.group(1))
+
+    # 2. Direct sanitizer calls: filepath.Base, html.EscapeString, template.HTMLEscapeString, ldap.EscapeFilter
+    for m in re.finditer(
+        r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:?=\s*[^\n]*(?:filepath\.Base|path\.Base|html\.EscapeString|template\.HTMLEscapeString|ldap\.EscapeFilter)\s*\(",
+        code,
+    ):
+        sanitized.add(m.group(1))
+
+    # Track url.Parse(data) sources and regexp.MustCompile(...) vars
+    url_parse_sources = {}
+    for m in re.finditer(
+        r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:,\s*[a-zA-Z_][a-zA-Z0-9_]*)?\s*:?=\s*url\.Parse\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)",
+        code,
+    ):
+        url_parse_sources[m.group(1)] = m.group(2)
+
+    safe_regex_vars: Set[str] = set()
+    for m in re.finditer(
+        r'\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:?=\s*regexp\.MustCompile\s*\(\s*[`"]([^`"]+)[`"]\s*\)',
+        code,
+    ):
+        if _is_safe_pattern(m.group(2)):
+            safe_regex_vars.add(m.group(1))
+
+    # 3. Guard blocks with early return
+    for idx, line in enumerate(lines):
+        window = " ".join(lines[idx : min(len(lines), idx + 5)])
+        if "return" not in window:
+            continue
+
+        # if !regexp.MustCompile("...").MatchString(data) { ... return }
+        m_re = re.search(
+            r'!\s*regexp\.MustCompile\s*\(\s*[`"]([^`"]+)[`"]\s*\)\.MatchString\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\.Hostname\(\))?\s*\)',
+            window,
+        )
+        if m_re and _is_safe_pattern(m_re.group(1)):
+            v = m_re.group(2)
+            sanitized.add(v)
+            if v in url_parse_sources:
+                sanitized.add(url_parse_sources[v])
+
+        # if !validPattern.MatchString(data) { ... return }
+        m_re_var = re.search(
+            r"!\s*([a-zA-Z_][a-zA-Z0-9_]*)\.MatchString\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\.Hostname\(\))?\s*\)",
+            window,
+        )
+        if m_re_var and m_re_var.group(1) in safe_regex_vars:
+            v = m_re_var.group(2)
+            sanitized.add(v)
+            if v in url_parse_sources:
+                sanitized.add(url_parse_sources[v])
+
+        # if !allowed[data] { ... return }
+        m_map = re.search(
+            r"!\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\[\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\]",
+            window,
+        )
+        if m_map:
+            sanitized.add(m_map.group(1))
+
+        # !strings.HasPrefix(cleaned, base)
+        m_pref = re.search(
+            r"!\s*strings\.HasPrefix\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*,",
+            window,
+        )
+        if m_pref:
+            sanitized.add(m_pref.group(1))
+
+    # 4. Propagate variable aliases and template.Execute(&buf, sanitizedVar) (2 passes)
+    for _ in range(2):
+        for m in re.finditer(
+            r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:?=\s*([a-zA-Z_][a-zA-Z0-9_]*)\b",
+            code,
+        ):
+            if m.group(2) in sanitized:
+                sanitized.add(m.group(1))
+        for m in re.finditer(
+            r"\.Execute\s*\(\s*&\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*(?:template\.HTML\s*\(\s*)?([a-zA-Z_][a-zA-Z0-9_]*)",
+            code,
+        ):
+            if m.group(2) in sanitized:
+                sanitized.add(m.group(1))
+        for m in re.finditer(
+            r"\bmdhtml\.New\(\)\.Render\s*\(\s*&\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*,",
+            code,
+        ):
+            sanitized.add(m.group(1))
+        for m in re.finditer(
+            r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:?=\s*([a-zA-Z_][a-zA-Z0-9_]*)\.String\(\)",
+            code,
+        ):
+            if m.group(2) in sanitized:
+                sanitized.add(m.group(1))
+
+    return sanitized
+
+
+def _go_expr_sanitized(expr: str, sanitized: Set[str]) -> bool:
+    if re.search(r"\b(?:strconv\.(?:Atoi|ParseInt|ParseFloat)|filepath\.Base|html\.EscapeString|template\.HTMLEscapeString|ldap\.EscapeFilter)\s*\(", expr):
+        return True
+    no_str = re.sub(r'`[^`]*`|"[^"]*"', " ", expr)
+    idents = re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b", no_str)
+    ignore = {"fmt", "Sprintf", "exec", "Command", "CommandContext", "db", "tx", "os", "filepath", "http", "c"}
+    vars_used = [i for i in idents if i not in ignore]
+    return bool(vars_used) and any(v in sanitized for v in vars_used)
+
+
 class GoScanner:
     """
     Sub-16ms Static Analyzer for Go codebases.
-    Uses precise lexical pattern matching and taint tracking on Go source code.
     """
 
     SQLI_PATTERNS = [
-        re.compile(r"""(?:db|tx)\.(?:Query|Exec|QueryRow|QueryContext|ExecContext|QueryRowContext)\s*\(\s*(?:[a-zA-Z0-9_]+\s*,\s*)?fmt\.Sprintf\s*\(\s*["'`].*?["'`]\s*,\s*.*?\)\s*\)""", re.DOTALL),
-        re.compile(r"""(?:db|tx)\.(?:Query|Exec|QueryRow|QueryContext|ExecContext|QueryRowContext)\s*\(\s*(?:[a-zA-Z0-9_]+\s*,\s*)?["'`].*?["'`]\s*\+\s*[a-zA-Z0-9_]+""", re.DOTALL),
+        re.compile(r"""(?:db|tx|gormDB)\.(?:Query|Exec|QueryRow|QueryContext|ExecContext|QueryRowContext|Raw)\s*\(\s*(?:[a-zA-Z0-9_]+\s*,\s*)?fmt\.Sprintf\s*\(\s*["'`].*?["'`]\s*,\s*.*?\)\s*\)""", re.DOTALL),
+        re.compile(r"""(?:db|tx|gormDB)\.(?:Query|Exec|QueryRow|QueryContext|ExecContext|QueryRowContext|Raw)\s*\(\s*(?:[a-zA-Z0-9_]+\s*,\s*)?["'`].*?["'`]\s*\+\s*([a-zA-Z0-9_]+)""", re.DOTALL),
     ]
 
     CMD_INJ_PATTERNS = [
@@ -37,125 +168,162 @@ class GoScanner:
         re.compile(r"""exec\.Command(?:Context)?\s*\(\s*["'`]?(sh|bash)["'`]?\s*,\s*fmt\.Sprintf\s*\([^\)]+\)\)""", re.DOTALL),
     ]
 
-    TLS_BYPASS_PATTERNS = [
-        re.compile(r"""InsecureSkipVerify\s*:\s*true\b"""),
+    PATH_TRAV_PATTERNS = [
+        re.compile(r"""\b(?:os\.(?:Open|ReadFile|Create|WriteFile)|ioutil\.ReadFile)\s*\(\s*([^)]+)\)"""),
+        re.compile(r"""\bhttp\.ServeFile\s*\(\s*[^,]+,\s*[^,]+,\s*([^)]+)\)"""),
+    ]
+
+    REDIRECT_PATTERNS = [
+        re.compile(r"""\bhttp\.Redirect\s*\(\s*[^,]+,\s*[^,]+,\s*([^,]+),"""),
+        re.compile(r"""\bc\.Redirect\s*\(\s*[^,]+,\s*([^)]+)\)"""),
     ]
 
     SSRF_PATTERNS = [
-        re.compile(r"""http\.(?:Get|Post|PostForm|Head)\s*\(\s*(?:fmt\.Sprintf\s*\([^)]+\)|[a-zA-Z_][a-zA-Z0-9_]*)\s*\)"""),
+        re.compile(r"""\bhttp\.(?:Get|Post|Head)\s*\(\s*([^,)]+)"""),
+        re.compile(r"""\bhttp\.NewRequest(?:WithContext)?\s*\(\s*[^,]+,\s*[^,]+,\s*([^,)]+)"""),
+    ]
+
+    XSS_PATTERNS = [
+        re.compile(r"""\bc\.Data\s*\(\s*\d+\s*,\s*["']text/html[^"']*["']\s*,\s*([^)]+)\)"""),
+        re.compile(r"""\bfmt\.Fprintf\s*\(\s*w\s*,\s*["'`][^"'`]*<[^"'`]*["'`]\s*,\s*([^)]+)\)"""),
     ]
 
     SECRET_PATTERNS = [
-        (re.compile(r"""["'`]((?:sk_(?:live|test)_[0-9a-zA-Z]{24,}))["'`]"""), 'Stripe Secret Key'),
-        (re.compile(r"""["'`]((?:gh[pousr]_[0-9a-zA-Z]{36,}))["'`]"""), 'GitHub Personal Access Token'),
-        (re.compile(r"""["'`]((?:AKIA[0-9A-Z]{16}))["'`]"""), 'AWS Access Key ID'),
-        (re.compile(r"""["'`]((?:xox[baprs]-[0-9a-zA-Z-]{24,}))["'`]"""), 'Slack API Token'),
+        (re.compile(r"""["'`]((?:sk_(?:live|test)_[0-9a-zA-Z]{24,}))["'`]"""), "Stripe Secret Key"),
+        (re.compile(r"""["'`]((?:gh[pousr]_[0-9a-zA-Z]{36,}))["'`]"""), "GitHub Personal Access Token"),
+        (re.compile(r"""["'`]((?:AKIA[0-9A-Z]{16}))["'`]"""), "AWS Access Key ID"),
+        (re.compile(r"""["'`]((?:xox[baprs]-[0-9a-zA-Z-]{24,}))["'`]"""), "Slack API Token"),
     ]
 
     def scan_code(self, code: str, file_path: str = "main.go") -> List[GoFinding]:
         findings: List[GoFinding] = []
         lines = code.splitlines()
+        sanitized = extract_go_sanitized_vars(code)
+        uses_math_rand = '"math/rand"' in code or '"math/rand/v2"' in code
 
-        # 1. Line-by-line quick scan for single-line statements and secrets
-        flagged_lines = set()
+        flagged_lines: Set[int] = set()
+
+        def _add(line_no: int, sev: str, cat: str, cwe: str, expl: str, patch: str):
+            if line_no in flagged_lines:
+                return
+            snip = lines[line_no - 1].strip() if 0 < line_no <= len(lines) else ""
+            findings.append(GoFinding(
+                severity=sev,
+                category=cat,
+                file_path=file_path,
+                line_number=line_no,
+                cwe_id=cwe,
+                explanation=expl,
+                vulnerable_snippet=snip,
+                remediation_patch=patch,
+            ))
+            flagged_lines.add(line_no)
+
         for idx, line in enumerate(lines, 1):
             stripped = line.strip()
             if stripped.startswith("//") or not stripped:
                 continue
 
-            # Check secrets
+            # Secrets (CWE-798)
             for pat, sec_name in self.SECRET_PATTERNS:
+                if pat.search(line):
+                    sec_fix = synthesize_secret_replacement(line, language="go") or 'os.Getenv("SECRET_KEY")'
+                    _add(idx, "CRITICAL", "HARDCODED_SECRET", "CWE-798",
+                         f"Hardcoded {sec_name} in Go source code.", sec_fix.strip())
+                    break
+
+            # Weak Hash (CWE-328)
+            if re.search(r"\b(?:md5|sha1)\.(?:New|Sum)\s*\(", line):
+                _add(idx, "MEDIUM", "WEAK_HASH", "CWE-328",
+                     "Use of cryptographically weak hash (MD5/SHA-1).", "sha256.New()")
+
+            # Weak Cipher (CWE-327)
+            if re.search(r"\b(?:des\.NewCipher|des\.NewTripleDESCipher|rc4\.NewCipher)\s*\(", line):
+                _add(idx, "HIGH", "WEAK_CIPHER", "CWE-327",
+                     "Use of weak or broken cipher (DES/3DES/RC4).", "aes.NewCipher(key)")
+
+            # Weak Randomness (CWE-330)
+            if uses_math_rand and re.search(r"\brand\.(?:Intn|Int|Int63|Float64|Read)\s*\(", line):
+                _add(idx, "MEDIUM", "WEAK_RANDOM", "CWE-330",
+                     "Use of non-cryptographic math/rand.", "crypto/rand")
+
+            # Insecure Cookie (CWE-614)
+            if "c.SetCookie(" in line:
+                # Gin: c.SetCookie(name, val, maxAge, path, domain, secure, httpOnly)
+                if re.search(r",\s*false\s*,\s*(?:true|false)\s*\)", line):
+                    _add(idx, "MEDIUM", "INSECURE_COOKIE", "CWE-614",
+                         "Cookie set with Secure=false.", "c.SetCookie(..., true, true)")
+            elif "http.Cookie{" in line:
+                window = " ".join(lines[idx - 1 : min(len(lines), idx + 8)])
+                if "Secure: true" not in window and "Secure:true" not in window:
+                    _add(idx, "MEDIUM", "INSECURE_COOKIE", "CWE-614",
+                         "http.Cookie created without Secure: true.", "Secure: true")
+
+            # Path Traversal (CWE-22)
+            for pat in self.PATH_TRAV_PATTERNS:
                 m = pat.search(line)
                 if m:
-                    sec_fix = synthesize_secret_replacement(line, language="go") or 'os.Getenv("API_SECRET")'
-                    findings.append(GoFinding(
-                        severity="CRITICAL",
-                        category="HARDCODED_SECRET",
-                        file_path=file_path,
-                        line_number=idx,
-                        cwe_id="CWE-798",
-                        explanation=f"Hardcoded {sec_name} in Go source code. Credentials can be compromised if committed to public/shared git repos.",
-                        vulnerable_snippet=line.strip(),
-                        remediation_patch=sec_fix.strip()
-                    ))
-                    flagged_lines.add(idx)
-                    break
+                    arg = m.group(1).strip()
+                    if not (arg.startswith('"') and arg.endswith('"')) and not _go_expr_sanitized(arg, sanitized):
+                        _add(idx, "HIGH", "PATH_TRAVERSAL", "CWE-22",
+                             "Path traversal via unsanitized file path.", "filepath.Base(userInput)")
+                        break
 
-            if idx in flagged_lines:
-                continue
+            # Open Redirect (CWE-601)
+            for pat in self.REDIRECT_PATTERNS:
+                m = pat.search(line)
+                if m:
+                    arg = m.group(1).strip()
+                    if not (arg.startswith('"') and arg.endswith('"')) and not _go_expr_sanitized(arg, sanitized):
+                        _add(idx, "MEDIUM", "OPEN_REDIRECT", "CWE-601",
+                             "Open redirect via unvalidated target URL.", "Validate redirect URL against allowlist.")
+                        break
 
-            for pat in self.TLS_BYPASS_PATTERNS:
-                if pat.search(line):
-                    tls_fix = re.sub(r'InsecureSkipVerify\s*:\s*true', 'InsecureSkipVerify: false', line)
-                    findings.append(GoFinding(
-                        severity="CRITICAL",
-                        category="TLS_VERIFICATION_DISABLED",
-                        file_path=file_path,
-                        line_number=idx,
-                        cwe_id="CWE-295",
-                        explanation="Setting InsecureSkipVerify: true disables TLS certificate verification, exposing traffic to MitM interception.",
-                        vulnerable_snippet=line.strip(),
-                        remediation_patch=tls_fix.strip()
-                    ))
-                    flagged_lines.add(idx)
-                    break
-
-            if idx in flagged_lines:
-                continue
-
+            # SSRF (CWE-918)
             for pat in self.SSRF_PATTERNS:
-                if pat.search(line):
-                    findings.append(GoFinding(
-                        severity="CRITICAL",
-                        category="SSRF_INJECTION",
-                        file_path=file_path,
-                        line_number=idx,
-                        cwe_id="CWE-918",
-                        explanation="Dynamic URL passed directly into Go HTTP client allows SSRF attacks against internal services.",
-                        vulnerable_snippet=line.strip(),
-                        remediation_patch='// Validate URL scheme & allowlisted host before outbound http call\n\tresp, err := safeHTTPClient.Get(validatedURL)'
-                    ))
-                    flagged_lines.add(idx)
+                m = pat.search(line)
+                if m:
+                    arg = m.group(1).strip()
+                    if not (arg.startswith('"') and arg.endswith('"')) and not _go_expr_sanitized(arg, sanitized):
+                        _add(idx, "HIGH", "SSRF", "CWE-918",
+                             "SSRF via unvalidated outbound HTTP request URL.", "Validate URL host against allowlist.")
+                        break
+
+            # XSS (CWE-79)
+            for pat in self.XSS_PATTERNS:
+                m = pat.search(line)
+                if m and not _go_expr_sanitized(m.group(1), sanitized):
+                    _add(idx, "HIGH", "CROSS_SITE_SCRIPTING", "CWE-79",
+                         "Cross-Site Scripting via unescaped HTML response.", "html.EscapeString(userInput)")
                     break
 
-        # 2. Multi-line pattern matching across the whole file
+            # LDAP Injection (CWE-90)
+            if "ldap.NewSearchRequest" in line:
+                window = " ".join(lines[idx - 1 : min(len(lines), idx + 4)])
+                if ("fmt.Sprintf" in window or "+" in window) and not _go_expr_sanitized(window, sanitized):
+                    _add(idx, "HIGH", "LDAP_INJECTION", "CWE-90",
+                         "LDAP Injection via unescaped filter.", "ldap.EscapeFilter(userInput)")
+
+        # Multi-line SQLi (CWE-89)
         for pat in self.SQLI_PATTERNS:
             for m in pat.finditer(code):
-                line_no = code[:m.start()].count("\n") + 1
-                if line_no in flagged_lines:
+                if _go_expr_sanitized(m.group(0), sanitized):
                     continue
+                line_no = code[:m.start()].count("\n") + 1
                 snip = m.group(0).strip()
-                first_line = snip.splitlines()[0] if snip else ""
-                ctx_go_sqli = synthesize_go_sqli_fix(snip, first_line) or '// Safe Parameterized Query (Prevents SQLi)\n\tdb.Query("SELECT ... WHERE id = ?", param)'
-                findings.append(GoFinding(
-                    severity="CRITICAL",
-                    category="SQL_INJECTION",
-                    file_path=file_path,
-                    line_number=line_no,
-                    cwe_id="CWE-89",
-                    explanation="Unmitigated SQL Injection via dynamic string formatting in Go database query. Attacker can hijack database queries.",
-                    vulnerable_snippet=first_line,
-                    remediation_patch=ctx_go_sqli.strip()
-                ))
-                flagged_lines.add(line_no)
+                ctx_patch = synthesize_go_sqli_fix(code, snip) or 'db.Query("SELECT * FROM table WHERE id = ?", param)'
+                _add(line_no, "CRITICAL", "SQL_INJECTION", "CWE-89",
+                     "Unmitigated SQL Injection via dynamic string formatting in Go database query.",
+                     ctx_patch.strip())
 
+        # Multi-line Command Injection (CWE-78)
         for pat in self.CMD_INJ_PATTERNS:
             for m in pat.finditer(code):
-                line_no = code[:m.start()].count("\n") + 1
-                if line_no in flagged_lines:
+                if _go_expr_sanitized(m.group(0), sanitized):
                     continue
-                snip = m.group(0).strip()
-                first_line = snip.splitlines()[0] if snip else ""
-                findings.append(GoFinding(
-                    severity="CRITICAL",
-                    category="COMMAND_INJECTION",
-                    file_path=file_path,
-                    line_number=line_no,
-                    cwe_id="CWE-78",
-                    explanation="Command Injection via shell interpreter (sh -c / bash -c). Attacker can execute arbitrary system commands.",
-                    vulnerable_snippet=first_line,
-                    remediation_patch='// Safe Direct Execution without Shell\n\texec.Command("binary", arg1, arg2)'
-                ))
-                flagged_lines.add(line_no)
+                line_no = code[:m.start()].count("\n") + 1
+                _add(line_no, "CRITICAL", "COMMAND_INJECTION", "CWE-78",
+                     "Command Injection via shell interpreter (sh -c / bash -c).",
+                     'exec.Command("binary", arg1, arg2)')
 
         return sorted(findings, key=lambda f: f.line_number)

@@ -17,6 +17,11 @@ from .remediation import (
     _unparse,
 )
 from .custom_rules import CustomPolicyConfig, load_custom_policy, evaluate_custom_rules_on_line
+from .polyglot.ts_scanner import (
+    TSScanner,
+    extract_js_sanitized_vars,
+    expr_uses_only_sanitized_or_safe,
+)
 
 def calculate_shannon_entropy(data: str) -> float:
     """Calculates the Shannon entropy of a string."""
@@ -382,6 +387,15 @@ class SurgicalAnalyzer:
                         return True
                     if cnode.args and _is_safe_call_expr(cnode.args[0]):
                         return True
+            if isinstance(cnode, ast.Call) and isinstance(cnode.func, ast.Attribute):
+                if cnode.func.attr == "replace" and len(cnode.args) >= 2:
+                    a0, a1 = cnode.args[0], cnode.args[1]
+                    if (
+                        isinstance(a0, ast.Constant)
+                        and isinstance(a1, ast.Constant)
+                        and ((a0.value == '"' and a1.value == '""') or (a0.value == "'" and a1.value == "''"))
+                    ):
+                        return True
             return False
 
         # Unwrap text(...) or select(...) calls or chained ORM methods
@@ -534,11 +548,37 @@ class SurgicalAnalyzer:
             return not any(d in pattern_str for d in dangerous)
 
         for node in ast.walk(tree):
-            # 1. Numeric coercion: x = int(y), x = float(y)
+            # 1. Numeric coercion & direct sanitizer calls
             if isinstance(node, ast.Assign):
                 target_ids = [t.id for t in node.targets if isinstance(t, ast.Name)]
-                if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
-                    if node.value.func.id in ("int", "float", "round"):
+                if isinstance(node.value, ast.Call):
+                    fn_name = ""
+                    if isinstance(node.value.func, ast.Name):
+                        fn_name = node.value.func.id
+                    elif isinstance(node.value.func, ast.Attribute):
+                        fn_name = node.value.func.attr
+                    if fn_name in (
+                        "int", "float", "round", "basename", "escape", "clean",
+                        "quote", "escape_filter_chars", "secure_filename", "getenv",
+                    ):
+                        for tid in target_ids:
+                            sanitized.add(tid)
+                    # os.environ.get(...)
+                    if fn_name == "get" and isinstance(node.value.func, ast.Attribute) and isinstance(node.value.func.value, ast.Attribute) and node.value.func.value.attr == "environ":
+                        for tid in target_ids:
+                            sanitized.add(tid)
+                    if fn_name == "join":
+                        for arg in node.value.args:
+                            if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "basename":
+                                for tid in target_ids:
+                                    sanitized.add(tid)
+                elif isinstance(node.value, ast.JoinedStr) and node.value.values:
+                    first_val = node.value.values[0]
+                    if isinstance(first_val, ast.Constant) and isinstance(first_val.value, str) and re.match(r"^https?://[^/]+/", first_val.value):
+                        for tid in target_ids:
+                            sanitized.add(tid)
+                elif isinstance(node.value, ast.IfExp):
+                    if isinstance(node.value.body, ast.Constant) and isinstance(node.value.orelse, ast.Constant):
                         for tid in target_ids:
                             sanitized.add(tid)
 
@@ -601,6 +641,24 @@ class SurgicalAnalyzer:
                                     if cmp_left.args and isinstance(cmp_left.args[0], ast.Name):
                                         sanitized.add(cmp_left.args[0].id)
 
+                    # Pattern C: if not var.startswith(base_dir) or if base not in candidate.parents
+                    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                        operand = test.operand
+                        if isinstance(operand, ast.Call) and isinstance(operand.func, ast.Attribute):
+                            if operand.func.attr == "startswith" and isinstance(operand.func.value, ast.Name):
+                                sanitized.add(operand.func.value.id)
+                    test_src = ast.unparse(test) if hasattr(ast, "unparse") else ""
+                    if ".parents" in test_src:
+                        for sub in ast.walk(test):
+                            if isinstance(sub, ast.Attribute) and sub.attr == "parents" and isinstance(sub.value, ast.Name):
+                                sanitized.add(sub.value.id)
+
+                    # Pattern D: urlparse / hostname / netloc validation guard with early return/raise
+                    if any(k in test_src for k in ("netloc", "hostname", "scheme", "urlparse")):
+                        for sub in ast.walk(test):
+                            if isinstance(sub, ast.Name):
+                                sanitized.add(sub.id)
+
             # 3. Schema validation: jsonschema.validate(var, {'pattern': ...})
             elif isinstance(node, ast.Try):
                 has_exit = any(
@@ -628,19 +686,58 @@ class SurgicalAnalyzer:
                                     elif isinstance(var_arg, ast.Call) and isinstance(var_arg.func, ast.Name) and var_arg.func.id == "str":
                                         if var_arg.args and isinstance(var_arg.args[0], ast.Name):
                                             sanitized.add(var_arg.args[0].id)
+                            # Pydantic create_model(..., value=(str, Field(pattern="...")))(value=str(data))
+                            elif (
+                                isinstance(call.func, ast.Call)
+                                and isinstance(call.func.func, ast.Name)
+                                and call.func.func.id == "create_model"
+                                and "Field(pattern=" in (ast.unparse(call.func) if hasattr(ast, "unparse") else "")
+                            ):
+                                for kw in call.keywords:
+                                    v = kw.value
+                                    if isinstance(v, ast.Name):
+                                        sanitized.add(v.id)
+                                    elif isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "str" and v.args and isinstance(v.args[0], ast.Name):
+                                        sanitized.add(v.args[0].id)
+
+        # Track urlparse(src) -> parsed_var and propagate compile/render/Request
+        urlparse_sources: Dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                fn = node.value.func.id if isinstance(node.value.func, ast.Name) else (node.value.func.attr if isinstance(node.value.func, ast.Attribute) else "")
+                if fn == "urlparse" and node.value.args and isinstance(node.value.args[0], ast.Name):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            urlparse_sources[t.id] = node.value.args[0].id
+        for pvar, svar in urlparse_sources.items():
+            if pvar in sanitized:
+                sanitized.add(svar)
 
         # Propagate variable aliases: e.g. processed = data or processed = _coerced
-        for _ in range(2):
+        for _ in range(3):
             for node in ast.walk(tree):
                 if isinstance(node, ast.Assign):
                     target_ids = [t.id for t in node.targets if isinstance(t, ast.Name)]
                     if isinstance(node.value, ast.Name) and node.value.id in sanitized:
                         for tid in target_ids:
                             sanitized.add(tid)
-                    elif isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "str":
-                        if node.value.args and isinstance(node.value.args[0], ast.Name) and node.value.args[0].id in sanitized:
-                            for tid in target_ids:
-                                sanitized.add(tid)
+                    elif isinstance(node.value, ast.Call):
+                        fn = node.value.func.id if isinstance(node.value.func, ast.Name) else (node.value.func.attr if isinstance(node.value.func, ast.Attribute) else "")
+                        if fn in ("str", "compile", "Request") and node.value.args:
+                            a0 = node.value.args[0]
+                            a0_name = a0.id if isinstance(a0, ast.Name) else (a0.args[0].id if isinstance(a0, ast.Call) and isinstance(a0.func, ast.Name) and a0.func.id == "str" and a0.args and isinstance(a0.args[0], ast.Name) else None)
+                            if a0_name and a0_name in sanitized:
+                                for tid in target_ids:
+                                    sanitized.add(tid)
+                        elif fn == "render":
+                            kw_vals = [kw.value for kw in node.value.keywords]
+                            if kw_vals and all(
+                                (isinstance(v, ast.Name) and v.id in sanitized)
+                                or (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "str" and v.args and isinstance(v.args[0], ast.Name) and v.args[0].id in sanitized)
+                                for v in kw_vals
+                            ):
+                                for tid in target_ids:
+                                    sanitized.add(tid)
 
         return sanitized
 
@@ -1447,6 +1544,193 @@ class SurgicalAnalyzer:
                             cwe_id="CWE-94",
                             language="python"
                         ))
+        # Check if defusedxml is imported in the module
+        uses_defusedxml = any(
+            isinstance(n, (ast.Import, ast.ImportFrom))
+            and (
+                (isinstance(n, ast.Import) and any("defusedxml" in a.name for a in n.names))
+                or (isinstance(n, ast.ImportFrom) and n.module and "defusedxml" in n.module)
+            )
+            for n in ast.walk(tree)
+        )
+
+        def _is_expr_safe_or_sanitized(expr: Optional[ast.AST]) -> bool:
+            if expr is None or isinstance(expr, ast.Constant):
+                return True
+            if isinstance(expr, ast.Name):
+                return expr.id in sanitized_vars
+            if isinstance(expr, ast.Call):
+                fn = expr.func.id if isinstance(expr.func, ast.Name) else (expr.func.attr if isinstance(expr.func, ast.Attribute) else "")
+                if fn in ("int", "float", "round", "basename", "escape", "clean", "quote", "escape_filter_chars", "secure_filename"):
+                    return True
+                if fn == "join" and any(
+                    isinstance(a, ast.Call) and isinstance(a.func, ast.Attribute) and a.func.attr == "basename"
+                    for a in expr.args
+                ):
+                    return True
+            names = [s.id for s in ast.walk(expr) if isinstance(s, ast.Name)]
+            if not names:
+                return True
+            return all(n in sanitized_vars or n in ("os", "path", "Path", "str", "int", "float", "html", "markupsafe", "bleach") for n in names)
+
+        def _has_dynamic_interp(expr: Optional[ast.AST]) -> bool:
+            if expr is None or isinstance(expr, ast.Constant):
+                return False
+            if isinstance(expr, (ast.JoinedStr, ast.FormattedValue)):
+                return True
+            if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Mod)):
+                return True
+            if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "format":
+                return True
+            return isinstance(expr, ast.Name)
+
+        def _add_py_finding(lineno: int, sev: str, cat: str, cwe: str, expl: str, fixed_hint: str) -> None:
+            line_str = lines_by_num.get(lineno, "")
+            indent = len(line_str) - len(line_str.lstrip())
+            indent_str = " " * indent
+            fixed = f"{indent_str}# {fixed_hint}"
+            ast_findings.append(PatchFinding(
+                severity=sev,
+                category=cat,
+                line_number=lineno,
+                problem_code=line_str.strip(),
+                fixed_code=fixed.strip(),
+                explanation=expl,
+                github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                cwe_id=cwe,
+                language="python",
+            ))
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or node.lineno not in changed_line_nums:
+                continue
+            fn_name = ""
+            mod_name = ""
+            if isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+                if isinstance(node.func.value, ast.Name):
+                    mod_name = node.func.value.id
+
+            if fn_name == "compile" and not mod_name and node.args:
+                if not _is_expr_safe_or_sanitized(node.args[0]):
+                    _add_py_finding(
+                        node.lineno, "CRITICAL", f"Code Injection via {fn_name}()", "CWE-94",
+                        f"Passing dynamic input to {fn_name}() allows arbitrary Python code execution.",
+                        "Use ast.literal_eval() or a strict allowlist instead of eval()/exec().",
+                    )
+            elif (
+                (fn_name == "open" and not mod_name)
+                or fn_name in ("send_file", "FileResponse")
+                or (fn_name in ("read_text", "write_text", "read_bytes", "write_bytes") and isinstance(node.func, ast.Attribute))
+            ):
+                path_arg = node.args[0] if node.args else (node.func.value if isinstance(node.func, ast.Attribute) else None)
+                if path_arg is not None and not _is_expr_safe_or_sanitized(path_arg):
+                    if isinstance(path_arg, ast.Call) and isinstance(path_arg.func, ast.Name) and path_arg.func.id == "Path":
+                        inner = path_arg.args[0] if path_arg.args else None
+                        if _is_expr_safe_or_sanitized(inner):
+                            path_arg = None
+                    if path_arg is not None:
+                        _add_py_finding(
+                            node.lineno, "HIGH", "Path Traversal via Unsanitized File Path", "CWE-22",
+                            "Opening or serving a file path constructed from untrusted input allows directory traversal.",
+                            "Sanitize with os.path.basename() and verify realpath().startswith(BASE_DIR).",
+                        )
+            elif fn_name in ("RedirectResponse", "redirect", "HttpResponseRedirect"):
+                url_arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "url"), None)
+                if url_arg is not None and not _is_expr_safe_or_sanitized(url_arg):
+                    _add_py_finding(
+                        node.lineno, "MEDIUM", "Open Redirect via Unvalidated URL", "CWE-601",
+                        "Redirecting to an unvalidated user-supplied URL enables phishing attacks.",
+                        "Validate redirect target against an allowlist of relative paths or trusted hosts.",
+                    )
+            elif (
+                (mod_name in ("requests", "httpx") and fn_name in ("get", "post", "put", "delete", "head", "patch", "request"))
+                or fn_name == "urlopen"
+            ):
+                url_arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "url"), None)
+                if url_arg is not None and not _is_expr_safe_or_sanitized(url_arg):
+                    _add_py_finding(
+                        node.lineno, "HIGH", "Server-Side Request Forgery (SSRF)", "CWE-918",
+                        "Making outbound HTTP requests to an unvalidated user-supplied URL enables SSRF.",
+                        "Validate URL scheme and hostname against an explicit allowlist.",
+                    )
+            elif fn_name in ("HTMLResponse", "HttpResponse", "render_template_string", "Markup"):
+                body_arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "content"), None)
+                if body_arg is not None and _has_dynamic_interp(body_arg) and not _is_expr_safe_or_sanitized(body_arg):
+                    _add_py_finding(
+                        node.lineno, "HIGH", "Cross-Site Scripting (XSS) via Unescaped HTML", "CWE-79",
+                        "Interpolating untrusted input directly into HTML responses enables XSS.",
+                        "Escape dynamic values with html.escape() or use a templating engine with autoescaping.",
+                    )
+            elif mod_name == "hashlib" and (
+                fn_name in ("md5", "sha1")
+                or (fn_name == "new" and node.args and isinstance(node.args[0], ast.Constant) and str(node.args[0].value).lower() in ("md5", "sha1"))
+            ):
+                used_for_sec = next((kw.value for kw in node.keywords if kw.arg == "usedforsecurity"), None)
+                if not (isinstance(used_for_sec, ast.Constant) and used_for_sec.value is False):
+                    _add_py_finding(
+                        node.lineno, "MEDIUM", "Weak Cryptographic Hash (MD5/SHA-1)", "CWE-328",
+                        "MD5 and SHA-1 are cryptographically broken and vulnerable to collision attacks.",
+                        "Use hashlib.sha256() or hashlib.sha3_256().",
+                    )
+            elif fn_name in ("DES", "TripleDES", "ARC4", "Blowfish", "DES3") or (
+                fn_name == "new" and any(
+                    isinstance(a, ast.Attribute) and a.attr == "MODE_ECB" for a in list(node.args) + [kw.value for kw in node.keywords]
+                )
+            ):
+                _add_py_finding(
+                    node.lineno, "HIGH", "Weak Cryptographic Cipher", "CWE-327",
+                    "Using broken or weak cipher algorithms (DES/3DES/RC4/ECB) compromises confidentiality.",
+                    "Use AES-GCM or ChaCha20-Poly1305.",
+                )
+            elif mod_name == "random" and fn_name in ("random", "randint", "choice", "choices", "randrange", "getrandbits", "uniform"):
+                _add_py_finding(
+                    node.lineno, "MEDIUM", "Insufficiently Random Values (random module)", "CWE-330",
+                    "The standard random module is predictable and unsuitable for security-sensitive tokens or keys.",
+                    "Use the secrets module (e.g., secrets.token_hex()).",
+                )
+            elif fn_name == "set_cookie":
+                sec_kw = next((kw.value for kw in node.keywords if kw.arg == "secure"), None)
+                if sec_kw is None or (isinstance(sec_kw, ast.Constant) and sec_kw.value is False):
+                    _add_py_finding(
+                        node.lineno, "MEDIUM", "Sensitive Cookie Without 'Secure' Flag", "CWE-614",
+                        "Setting a cookie without secure=True allows transmission over unencrypted HTTP.",
+                        "Pass secure=True, httponly=True to set_cookie().",
+                    )
+            elif not uses_defusedxml and (
+                (mod_name in ("ET", "ElementTree", "minidom", "sax") and fn_name in ("fromstring", "parse", "parseString"))
+                or (mod_name == "etree" and fn_name in ("fromstring", "parse"))
+            ):
+                xml_arg = node.args[0] if node.args else None
+                has_safe_parser = any(
+                    kw.arg == "parser" and isinstance(kw.value, ast.Call)
+                    and any(pkw.arg == "resolve_entities" and isinstance(pkw.value, ast.Constant) and pkw.value.value is False for pkw in kw.value.keywords)
+                    for kw in node.keywords
+                )
+                if xml_arg is not None and not isinstance(xml_arg, ast.Constant) and not has_safe_parser:
+                    _add_py_finding(
+                        node.lineno, "HIGH", "XML External Entity (XXE) Processing", "CWE-611",
+                        "Parsing untrusted XML with standard library parsers can expose the application to XXE attacks.",
+                        "Use defusedxml (e.g., defusedxml.ElementTree.fromstring).",
+                    )
+            elif fn_name in ("search", "search_s") and len(node.args) >= 2:
+                flt = node.args[1]
+                if _has_dynamic_interp(flt) and not _is_expr_safe_or_sanitized(flt):
+                    _add_py_finding(
+                        node.lineno, "HIGH", "LDAP Injection", "CWE-90",
+                        "Dynamic LDAP filter construction with unsanitized input allows filter injection.",
+                        "Escape filter values with ldap3.utils.conv.escape_filter_chars().",
+                    )
+            elif fn_name in ("xpath", "evaluate") and node.args:
+                xp = node.args[0]
+                if _has_dynamic_interp(xp) and not _is_expr_safe_or_sanitized(xp):
+                    _add_py_finding(
+                        node.lineno, "HIGH", "XPath Injection", "CWE-643",
+                        "Dynamic XPath query construction with unsanitized input allows XPath injection.",
+                        "Use parameterized XPath variables or validate input against an allowlist.",
+                    )
 
         return ast_findings, safely_closed_handles, None, sanitized_lines
 
@@ -1472,6 +1756,14 @@ class SurgicalAnalyzer:
 
         lines_by_num: Dict[int, str] = {}
         changed_line_nums: Set[int] = set()
+        js_sanitized: Set[str] = set()
+        seen_js: Set[Tuple[int, str]] = set()
+        full_js_code = ""
+        if lang == "javascript":
+            max_ln = max(lines_by_num.keys()) if lines_by_num else 0
+            full_js_code = "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln + 1)])
+            js_sanitized = extract_js_sanitized_vars(full_js_code)
+
         for hunk in file_diff.hunks:
             for cl in hunk.lines:
                 if cl.line_number_new:
@@ -1550,24 +1842,13 @@ class SurgicalAnalyzer:
                         language="terraform"
                     ))
 
-        elif lang == "javascript":
-            from .polyglot.ts_scanner import TSScanner
-            if self._ts_scanner is None:
-                self._ts_scanner = TSScanner()
-            for tf in self._ts_scanner.scan_code(_load_full_text(), file_path=fname or "app.ts"):
-                if tf.line_number in changed_line_nums:
-                    indent_str = " " * (len(lines_by_num.get(tf.line_number, "")) - len(lines_by_num.get(tf.line_number, "").lstrip()))
-                    findings.append(PatchFinding(
-                        severity="CRITICAL" if tf.severity == "HIGH" else tf.severity,
-                        category=tf.category,
-                        line_number=tf.line_number,
-                        problem_code=tf.vulnerable_snippet,
-                        fixed_code=tf.remediation_patch,
-                        explanation=tf.explanation,
-                        github_suggestion_block=f"```suggestion\n{indent_str}{tf.remediation_patch}\n```",
-                        cwe_id=tf.cwe_id,
-                        language="typescript" if (fname or "").lower().endswith((".ts", ".tsx")) else "javascript"
-                    ))
+        js_sanitized: Set[str] = set()
+        seen_js: Set[Tuple[int, str]] = set()
+        full_js_code = ""
+        if lang == "javascript":
+            max_ln = max(lines_by_num.keys()) if lines_by_num else 0
+            full_js_code = "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln + 1)])
+            js_sanitized = extract_js_sanitized_vars(full_js_code)
 
         for hunk in file_diff.hunks:
             for changed_line in hunk.lines:
@@ -1689,58 +1970,66 @@ class SurgicalAnalyzer:
                             break
 
                     # 2. JS SQL Injection
-                    for pat, label, cwe in self.JS_SQLI_PATTERNS:
-                        if re.search(pat, line_str):
-                            fixed = synthesize_ts_sqli_fix(line_str) or f"{indent_str}// Use parameterized query with placeholder\n{indent_str}db.query('SELECT ... WHERE id = $1', [id])"
-                            findings.append(PatchFinding(
-                                severity="SECURITY",
-                                category=label,
-                                line_number=line_num,
-                                problem_code=line_str.strip(),
-                                fixed_code=fixed.strip(),
-                                explanation="Direct template literal or string concatenation in SQL queries permits arbitrary database manipulation. Use parameterized placeholder arrays.",
-                                github_suggestion_block=f"```suggestion\n{fixed}\n```",
-                                cwe_id=cwe,
-                                language="javascript"
-                            ))
-                            break
+                    if not expr_uses_only_sanitized_or_safe(line_str, js_sanitized):
+                        for pat, label, cwe in self.JS_SQLI_PATTERNS:
+                            if re.search(pat, line_str):
+                                seen_js.add((line_num, cwe))
+                                fixed = synthesize_ts_sqli_fix(line_str) or f"{indent_str}// Use parameterized query with placeholder\n{indent_str}db.query('SELECT ... WHERE id = $1', [id])"
+                                findings.append(PatchFinding(
+                                    severity="SECURITY",
+                                    category=label,
+                                    line_number=line_num,
+                                    problem_code=line_str.strip(),
+                                    fixed_code=fixed.strip(),
+                                    explanation="Direct template literal or string concatenation in SQL queries permits arbitrary database manipulation. Use parameterized placeholder arrays.",
+                                    github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                    cwe_id=cwe,
+                                    language="javascript"
+                                ))
+                                break
 
                     # 3. JS Command Injection
-                    for pat, label, cwe in self.JS_COMMAND_INJECTION_PATTERNS:
-                        if re.search(pat, line_str):
-                            fixed = f"{indent_str}// Prevent shell injection by using execFile with discrete arguments\n{indent_str}child_process.execFile('command', [safeArgument], (err, stdout) => {{}});"
-                            findings.append(PatchFinding(
-                                severity="SECURITY",
-                                category=label,
-                                line_number=line_num,
-                                problem_code=line_str.strip(),
-                                fixed_code=fixed.strip(),
-                                explanation="Invoking shell commands with unescaped template variables exposes the host machine to command injection. Use execFile() without shell: true.",
-                                github_suggestion_block=f"```suggestion\n{fixed}\n```",
-                                cwe_id=cwe,
-                                language="javascript"
-                            ))
-                            break
+                    if not expr_uses_only_sanitized_or_safe(line_str, js_sanitized):
+                        for pat, label, cwe in self.JS_COMMAND_INJECTION_PATTERNS:
+                            if re.search(pat, line_str):
+                                seen_js.add((line_num, cwe))
+                                fixed = f"{indent_str}// Prevent shell injection by using execFile with discrete arguments\n{indent_str}child_process.execFile('command', [safeArgument], (err, stdout) => {{}});"
+                                findings.append(PatchFinding(
+                                    severity="SECURITY",
+                                    category=label,
+                                    line_number=line_num,
+                                    problem_code=line_str.strip(),
+                                    fixed_code=fixed.strip(),
+                                    explanation="Invoking shell commands with unescaped template variables exposes the host machine to command injection. Use execFile() without shell: true.",
+                                    github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                    cwe_id=cwe,
+                                    language="javascript"
+                                ))
+                                break
 
                     # 4. JS eval / Code Execution
-                    for pat, label, cwe in self.JS_EVAL_PATTERNS:
-                        if re.search(pat, line_str):
-                            fixed = f"{indent_str}// Avoid dynamic eval; parse safely with JSON.parse or strict validator\n{indent_str}const parsedData = JSON.parse(safePayload);"
-                            findings.append(PatchFinding(
-                                severity="CRITICAL",
-                                category=label,
-                                line_number=line_num,
-                                problem_code=line_str.strip(),
-                                fixed_code=fixed.strip(),
-                                explanation="eval() executes arbitrary code in the host process, granting attackers full runtime execution. Replace with JSON.parse() or a sandbox parser.",
-                                github_suggestion_block=f"```suggestion\n{fixed}\n```",
-                                cwe_id=cwe,
-                                language="javascript"
-                            ))
-                            break
+                    if not expr_uses_only_sanitized_or_safe(line_str, js_sanitized):
+                        for pat, label, cwe in self.JS_EVAL_PATTERNS:
+                            if re.search(pat, line_str):
+                                seen_js.add((line_num, cwe))
+                                seen_js.add((line_num, "CWE-94"))
+                                fixed = f"{indent_str}// Avoid dynamic eval; parse safely with JSON.parse or strict validator\n{indent_str}const parsedData = JSON.parse(safePayload);"
+                                findings.append(PatchFinding(
+                                    severity="CRITICAL",
+                                    category=label,
+                                    line_number=line_num,
+                                    problem_code=line_str.strip(),
+                                    fixed_code=fixed.strip(),
+                                    explanation="eval() executes arbitrary code in the host process, granting attackers full runtime execution. Replace with JSON.parse() or a sandbox parser.",
+                                    github_suggestion_block=f"```suggestion\n{fixed}\n```",
+                                    cwe_id=cwe,
+                                    language="javascript"
+                                ))
+                                break
 
                     # 5. React DOM XSS via dangerouslySetInnerHTML (CWE-79)
                     if "dangerouslySetInnerHTML" in line_str and "DOMPurify" not in line_str:
+                        seen_js.add((line_num, "CWE-79"))
                         fixed = f"{indent_str}// Safe DOM Injection with DOMPurify sanitization (Prevents XSS)\n{indent_str}dangerouslySetInnerHTML={{{{ __html: DOMPurify.sanitize(cleanPayload) }}}}"
                         findings.append(PatchFinding(
                             severity="CRITICAL",
@@ -1979,6 +2268,22 @@ class SurgicalAnalyzer:
                             cwe_id="CWE-369",
                             language="python"
                         ))
+
+        if lang == "javascript" and full_js_code:
+            for tf in TSScanner().scan_code(full_js_code, file_path=file_diff.filename_new or "app.js"):
+                if tf.line_number in changed_line_nums and tf.cwe_id != "CWE-798" and (tf.line_number, tf.cwe_id) not in seen_js:
+                    seen_js.add((tf.line_number, tf.cwe_id))
+                    findings.append(PatchFinding(
+                        severity=tf.severity,
+                        category=tf.category,
+                        line_number=tf.line_number,
+                        problem_code=tf.vulnerable_snippet,
+                        fixed_code=tf.remediation_patch,
+                        explanation=tf.explanation,
+                        github_suggestion_block=f"```suggestion\n{tf.remediation_patch}\n```",
+                        cwe_id=tf.cwe_id,
+                        language="javascript",
+                    ))
 
         # Evaluate .kavach.yml custom organization rules on changed lines
         if active_policy and active_policy.rules:

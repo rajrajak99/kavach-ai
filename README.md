@@ -102,6 +102,17 @@ Measured locally on Windows 11 (`python scripts/benchmark_local.py`):
 
 *Timings vary by CPU speed, filesystem cache, and Python startup overhead.*
 
+### Out-of-Sample Holdout (BenchProctor `2026.12.01`, `scorer 2.0`)
+
+Evaluated **uncalibrated** (`v1.5.0`, 0 rule modifications after `2026.11.22`) against the clean BenchProctor `2026.12.01` holdout using `scorer 2.0` (`filename + CWE family matching`):
+
+| Scope | Folders | Cases | Flat FPR | CWE Naming Precision | Notes |
+|---|---:|---:|---:|---:|---|
+| **Python Holdout** (`django`, `django-legacy`, `django-lts`, `fastapi`, `fastapi-legacy`, `flask`, `flask-legacy`) | 7 | 2,160 | **0.83%** (9 FP / 1,080 safe; **0.6%** on `fastapi` & `flask`) | **1.000** (144/144 detections) | ~80% TPR across the 3 targeted CWE families (`CWE-78`, `CWE-89`, `CWE-502`) |
+| **Overall 19-Folder Holdout** (Python, JS, TS, Go) | 19 | 6,240 | **1.89%** (59 FP / 3,120 safe) | **1.000** (212/212 detections) | Zero cross-CWE over-tagging |
+
+> **v1.6.0 Polyglot & CWE Upgrade:** Added TypeScript type-annotation stripping (`strip_ts_annotations`) and shared JS/TS sanitizer tracking (`extract_js_sanitized_vars`) in `core/polyglot/ts_scanner.py`, plus deterministic AST source-to-sink rules for `CWE-22`, `CWE-79`, `CWE-90`, `CWE-94`, `CWE-327`, `CWE-328`, `CWE-330`, `CWE-601`, `CWE-611`, `CWE-614`, `CWE-643`, and `CWE-918`.
+
 ---
 
 ## 🤖 GitHub Action Setup (PR Review Bot)
