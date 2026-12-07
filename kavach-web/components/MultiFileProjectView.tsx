@@ -113,7 +113,7 @@ export default function MultiFileProjectView() {
     const content = `# 🛡️ KAVACH AI — MULTI-FILE PROJECT & SCA AUDIT DOSSIER
 **Project Name:** ${projectName}
 **Audit Date:** ${new Date().toISOString()}
-**Engine:** Deterministic Inter-Procedural AST Taint Graph v1.5.0
+**Engine:** Deterministic Inter-Procedural AST Taint Graph v1.6.0
 **Gate Verdict:** ${crossFileFindings.length > 0 || reachableList.length > 0 ? "BLOCKED" : "PASSED"}
 
 ---

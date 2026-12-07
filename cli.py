@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Union, Tuple
 
-KAVACH_VERSION = "1.5.1"
+KAVACH_VERSION = "1.6.0"
 
 _STARTER_KAVACH_YML = """# Kavach AI Policy & Custom Rules Configuration
 # Docs: https://github.com/rajrajak99/kavach-ai
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: rajrajak99/kavach-ai@v1.5.1
+      - uses: rajrajak99/kavach-ai@v1.6.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: 'CRITICAL'

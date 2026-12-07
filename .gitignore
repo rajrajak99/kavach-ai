@@ -71,6 +71,7 @@ MASTER_PROJECT_VAULT.md
 scratch/
 kavach-web/node_modules/
 kavach-web/.next/
+!kavach-web/lib/
 vscode-extension/*.vsix
 
 

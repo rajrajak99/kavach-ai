@@ -9,7 +9,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/rajrajak99/kavach-ai?style=social)](https://github.com/rajrajak99/kavach-ai/stargazers)
 [![Release](https://img.shields.io/github/v/release/rajrajak99/kavach-ai?color=purple)](https://github.com/rajrajak99/kavach-ai/releases)
 [![CI Status](https://github.com/rajrajak99/kavach-ai/actions/workflows/kavach.yml/badge.svg)](https://github.com/rajrajak99/kavach-ai/actions)
-[![Tests: 145/145 Passing](https://img.shields.io/badge/Tests-145%2F145%20Passing-brightgreen.svg)](tests/)
+[![Tests: 133/133 Passing](https://img.shields.io/badge/Tests-133%2F133%20Passing-brightgreen.svg)](tests/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://python.org)
 [![Web Console](https://img.shields.io/badge/Web%20Console-Live%20(Next.js)-brightgreen.svg)](https://kavach-security.vercel.app)
@@ -19,7 +19,23 @@ Kavach AI is an Apache-2.0 static security inspector and surgical auto-remediati
 
 ---
 
-## ⚡ Try It Locally in 30 Seconds
+## ⚡ Try It in 5 Seconds (1 Command or Web Repo Scan)
+
+### Option 1: Scan Any Public GitHub Repo in Browser (Zero Install)
+Open **[kavach-security.vercel.app](https://kavach-security.vercel.app)** and paste any public GitHub repo (`owner/repo` or `https://github.com/...`) to audit up to 300 files in seconds.
+
+### Option 2: Run Locally on Your Own Codebase (1-Line CLI)
+
+```bash
+# Install or upgrade to v1.6.0 and scan the current repository
+pip install --upgrade kavach-ai && kavach .
+
+# Or run without installing globally via pipx
+pipx run kavach-ai .
+```
+
+<details>
+<summary>Or run from source on the bundled sample (for contributors)</summary>
 
 ```bash
 git clone https://github.com/rajrajak99/kavach-ai.git
@@ -29,6 +45,8 @@ pip install -e .
 # Run on the bundled intentionally-vulnerable sample
 python cli.py samples/enterprise_vulnerable_system.py
 ```
+
+</details>
 
 ### Real CLI Output (`samples/enterprise_vulnerable_system.py`)
 

@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cli import init_workspace_config, scan_path
+from cli import KAVACH_VERSION, init_workspace_config, scan_path
 from core.custom_rules import load_custom_policy
 
 
@@ -28,7 +28,7 @@ def test_init_workspace_config_and_custom_policy(tmp_path, monkeypatch):
     wf_file = tmp_path / ".github" / "workflows" / "kavach.yml"
     assert cfg_file.is_file()
     assert wf_file.is_file()
-    assert "rajrajak99/kavach-ai@v1.5.1" in wf_file.read_text(encoding="utf-8")
+    assert f"rajrajak99/kavach-ai@v{KAVACH_VERSION}" in wf_file.read_text(encoding="utf-8")
 
     # Loaded starter policy should detect pdb.set_trace()
     policy = load_custom_policy(str(cfg_file))

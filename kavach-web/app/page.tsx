@@ -11,7 +11,7 @@ import BenchmarkView from "@/components/BenchmarkView";
 import PricingView from "@/components/PricingView";
 import GitHubView from "@/components/GitHubView";
 import MultiFileProjectView from "@/components/MultiFileProjectView";
-import { Play, RotateCcw, Sparkles, Code2, AlertTriangle, ChevronDown } from "lucide-react";
+import { Play, RotateCcw, Sparkles, Code2, AlertTriangle, ChevronDown, GitBranch, ExternalLink, FileCode2, ShieldAlert, CheckCircle2, Loader2 } from "lucide-react";
 
 // Dynamically import Monaco Editor to avoid SSR window issues
 const Editor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
@@ -137,13 +137,17 @@ resource "aws_security_group_rule" "allow_all_ssh" {
 
 export default function Home() {
   const [activeView, setActiveView] = useState<ViewType>("inspector");
-  const [inspectorMode, setInspectorMode] = useState<"snippet" | "project">("snippet");
+  const [inspectorMode, setInspectorMode] = useState<"snippet" | "project" | "repo">("snippet");
   const [code, setCode] = useState(DEFAULT_ENTERPRISE_CODE);
   const [filename, setFilename] = useState("payment_service.py");
   const [language, setLanguage] = useState("python");
   const [isScanning, setIsScanning] = useState(false);
   const [scanResult, setScanResult] = useState<any>(null);
   const [appliedPatches, setAppliedPatches] = useState<Record<number, boolean>>({});
+  const [repoInput, setRepoInput] = useState("rajrajak99/kavach-ai");
+  const [isScanningRepo, setIsScanningRepo] = useState(false);
+  const [repoError, setRepoError] = useState<string | null>(null);
+  const [repoScanResult, setRepoScanResult] = useState<any>(null);
 
   const VIEW_TITLES: Record<ViewType, string> = {
     inspector: "Code Inspector",
@@ -190,6 +194,62 @@ export default function Home() {
       setIsScanning(false);
     }
   }, []);
+
+  const handleScanRepo = useCallback(async (targetRepo?: string) => {
+    const query = (targetRepo ?? repoInput).trim();
+    if (!query) return;
+    setRepoInput(query);
+    setIsScanningRepo(true);
+    setRepoError(null);
+    setInspectorMode("repo");
+    try {
+      const res = await fetch("/api/scan-repo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repoUrl: query }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRepoError(data?.error || "Failed to scan repository.");
+        setRepoScanResult(null);
+      } else {
+        setRepoScanResult(data);
+      }
+    } catch (err: any) {
+      setRepoError(err?.message || "Network error while scanning repository.");
+      setRepoScanResult(null);
+    } finally {
+      setIsScanningRepo(false);
+    }
+  }, [repoInput]);
+
+  const handleInspectRepoFile = (filePath: string) => {
+    const fileContent = repoScanResult?.files?.[filePath];
+    if (!fileContent) return;
+    const ext = filePath.split(".").pop()?.toLowerCase() || "";
+    const langMap: Record<string, string> = {
+      py: "python",
+      js: "javascript",
+      jsx: "javascript",
+      mjs: "javascript",
+      cjs: "javascript",
+      ts: "typescript",
+      tsx: "typescript",
+      go: "go",
+      cpp: "cpp",
+      c: "cpp",
+      h: "cpp",
+      hpp: "cpp",
+      tf: "terraform",
+      tfvars: "terraform",
+    };
+    setFilename(filePath);
+    setLanguage(langMap[ext] || "python");
+    setCode(fileContent);
+    setAppliedPatches({});
+    setInspectorMode("snippet");
+    runScan(fileContent, filePath);
+  };
 
   const handleClear = () => {
     setCode("");
@@ -293,7 +353,7 @@ export default function Home() {
       dlFilename += ".json";
     } else if (type === "soc2") {
       content = `# 🛡️ KAVACH AI — SOC 2 TYPE II & ISO-27001 PRE-AUDIT REPORT
-**Generated:** ${new Date().toISOString()} | **Engine:** Kavach AI AST v1.5.0
+**Generated:** ${new Date().toISOString()} | **Engine:** Kavach AI AST v1.6.0
 **Target File:** ${filename}
 **Status:** ${scanResult.status}
 **Security Score:** ${scanResult.posture?.score}/100 (${scanResult.posture?.grade})
@@ -373,17 +433,90 @@ ${f.fixed_code}
 
         {activeView === "inspector" && (
           <div className="flex-1 flex flex-col overflow-hidden">
+            {/* Scan Any Public GitHub Repo URL Hero Bar */}
+            <div className="bg-[#0B0D11] border-b border-emerald-500/20 px-4 sm:px-6 py-2.5 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 shrink-0">
+              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 text-emerald-400 shrink-0">
+                  <GitBranch className="w-4 h-4" />
+                  <span className="text-[11px] font-semibold uppercase tracking-wider hidden sm:inline">
+                    Scan Public GitHub Repo:
+                  </span>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleScanRepo();
+                  }}
+                  className="flex items-center gap-2 flex-1 max-w-2xl"
+                >
+                  <input
+                    type="text"
+                    value={repoInput}
+                    onChange={(e) => setRepoInput(e.target.value)}
+                    placeholder="Enter any public GitHub repo (e.g. owner/repo or https://github.com/owner/repo)"
+                    className="flex-1 min-w-0 bg-[#111114] border border-white/[0.12] focus:border-emerald-500/60 rounded-lg px-3 py-1.5 text-xs font-mono text-white placeholder-zinc-500 outline-none transition-colors"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isScanningRepo || !repoInput.trim()}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs shadow-sm transition-all flex items-center gap-1.5 shrink-0 active:scale-[0.98]"
+                  >
+                    {isScanningRepo ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Scanning...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-zinc-950" />
+                        <span>Scan Repo in 5s</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[10.5px] font-mono text-zinc-400 overflow-x-auto">
+                <span className="text-zinc-500 shrink-0">Try:</span>
+                {["rajrajak99/kavach-ai", "tiangolo/fastapi", "pallets/flask", "expressjs/express"].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => handleScanRepo(preset)}
+                    disabled={isScanningRepo}
+                    className="px-2 py-0.5 rounded bg-white/[0.04] hover:bg-emerald-500/15 hover:text-emerald-400 border border-white/[0.08] hover:border-emerald-500/30 transition-colors shrink-0"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Mode Switcher Bar */}
             <div className="h-10 bg-[#111114] border-b border-white/[0.08] px-4 sm:px-6 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-xs">
                 <span className="font-mono text-zinc-500 uppercase tracking-wider text-[10px]">Workspace Mode:</span>
                 <span className="font-medium text-[#FAFAFA] font-mono text-xs">
-                  {inspectorMode === "snippet" ? "Single File / Monaco Editor" : "Multi-File Project & SCA Matrix"}
+                  {inspectorMode === "repo"
+                    ? "Live GitHub Repository Scanner"
+                    : inspectorMode === "snippet"
+                    ? "Single File / Monaco Editor"
+                    : "Multi-File Project & SCA Matrix"}
                 </span>
               </div>
 
               {/* Segmented Control */}
               <div className="flex items-center p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-xs">
+                <button
+                  onClick={() => setInspectorMode("repo")}
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
+                    inspectorMode === "repo"
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shadow-sm font-semibold"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  GitHub Repo URL
+                </button>
                 <button
                   onClick={() => setInspectorMode("snippet")}
                   className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
@@ -407,7 +540,161 @@ ${f.fixed_code}
               </div>
             </div>
 
-            {inspectorMode === "snippet" ? (
+            {inspectorMode === "repo" ? (
+              <div className="flex-1 overflow-y-auto p-5 lg:p-6 bg-[#09090B]">
+                <div className="max-w-6xl mx-auto space-y-5">
+                  {isScanningRepo ? (
+                    <div className="p-10 rounded-xl bg-[#111114] border border-white/[0.08] text-center space-y-3 card-top-shine">
+                      <Loader2 className="w-8 h-8 text-emerald-400 animate-spin mx-auto" />
+                      <h3 className="text-sm font-semibold text-white">
+                        Fetching &amp; Scanning <span className="font-mono text-emerald-400">{repoInput}</span>...
+                      </h3>
+                      <p className="text-xs text-zinc-400">
+                        Streaming repository archive, filtering source files across Python, JS/TS, Go, C/C++, and Terraform, and running AST taint checks.
+                      </p>
+                    </div>
+                  ) : repoError ? (
+                    <div className="p-6 rounded-xl bg-red-500/[0.06] border border-red-500/30 space-y-2">
+                      <div className="flex items-center gap-2 text-red-400 text-xs font-semibold">
+                        <AlertTriangle className="w-4 h-4" />
+                        <span>Repository Scan Failed</span>
+                      </div>
+                      <p className="text-xs text-zinc-300 font-mono">{repoError}</p>
+                    </div>
+                  ) : !repoScanResult ? (
+                    <div className="p-8 rounded-xl bg-[#111114] border border-white/[0.08] text-center space-y-3 card-top-shine">
+                      <GitBranch className="w-7 h-7 text-emerald-400 mx-auto" />
+                      <h3 className="text-sm font-semibold text-white">
+                        Paste Any Public GitHub Repo Above to Scan in Seconds
+                      </h3>
+                      <p className="text-xs text-zinc-400 max-w-lg mx-auto leading-relaxed">
+                        No signup or local clone required. Enter <code className="text-zinc-200">owner/repo</code> or any GitHub URL above to audit up to 300 source files for SQLi, CMDi, SSRF, secrets, XSS, and IaC issues.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Repo Summary Banner */}
+                      <div className="p-5 rounded-xl bg-[#111114] border border-white/[0.08] flex flex-col md:flex-row md:items-center justify-between gap-4 card-top-shine">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <a
+                              href={repoScanResult.repo.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-base font-bold font-mono text-white hover:text-emerald-400 flex items-center gap-1.5"
+                            >
+                              <span>{repoScanResult.repo.owner}/{repoScanResult.repo.repo}</span>
+                              <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
+                            </a>
+                            <span
+                              className={`text-[10.5px] font-mono font-bold px-2 py-0.5 rounded border ${
+                                repoScanResult.status === "PASSED"
+                                  ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                                  : "bg-red-500/15 text-red-400 border-red-500/30"
+                              }`}
+                            >
+                              {repoScanResult.status}
+                            </span>
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/[0.05] text-zinc-300 border border-white/[0.08]">
+                              Score: {repoScanResult.posture.score}/100 (Grade {repoScanResult.posture.grade})
+                            </span>
+                          </div>
+                          <p className="text-xs text-zinc-400 font-mono">
+                            Scanned {repoScanResult.repo.files_scanned} source files (of {repoScanResult.repo.total_archive_files} archive files) in{" "}
+                            <span className="text-emerald-400 font-semibold">{repoScanResult.latency_ms} ms</span>{" "}
+                            (AST engine: {repoScanResult.scan_ms} ms)
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 font-mono text-xs">
+                          <div className="px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-center">
+                            <div className="text-red-400 font-bold text-sm">{repoScanResult.metrics.critical}</div>
+                            <div className="text-[10px] text-zinc-400">CRITICAL</div>
+                          </div>
+                          <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-center">
+                            <div className="text-amber-400 font-bold text-sm">{repoScanResult.metrics.security}</div>
+                            <div className="text-[10px] text-zinc-400">HIGH / SEC</div>
+                          </div>
+                          <div className="px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-center">
+                            <div className="text-white font-bold text-sm">{repoScanResult.metrics.total}</div>
+                            <div className="text-[10px] text-zinc-400">TOTAL</div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Repo Findings List */}
+                      {repoScanResult.findings.length === 0 ? (
+                        <div className="p-8 rounded-xl bg-emerald-500/[0.04] border border-emerald-500/20 text-center space-y-2">
+                          <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
+                          <h4 className="text-sm font-semibold text-white">
+                            Zero Vulnerabilities Detected Across {repoScanResult.repo.files_scanned} Files
+                          </h4>
+                          <p className="text-xs text-zinc-400">
+                            All scanned source files passed Kavach AI&apos;s deterministic security checks.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          {repoScanResult.findings.map((f: any, idx: number) => (
+                            <div
+                              key={`repo-finding-${idx}`}
+                              className="p-4 rounded-xl bg-[#111114] border border-white/[0.08] space-y-3 card-top-shine"
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
+                                  <span className="text-xs font-semibold text-white">{f.category}</span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300 border border-white/[0.08]">
+                                    {f.cwe_id}
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/25">
+                                    {f.severity}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <a
+                                    href={f.github_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[11px] font-mono text-zinc-300 hover:text-emerald-400 flex items-center gap-1 bg-white/[0.04] px-2 py-1 rounded border border-white/[0.08]"
+                                  >
+                                    <span>{f.file_path}:L{f.line_number}</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                  {repoScanResult.files?.[f.file_path] && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleInspectRepoFile(f.file_path)}
+                                      className="text-[11px] font-semibold px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 transition-colors"
+                                    >
+                                      <FileCode2 className="w-3 h-3" />
+                                      <span>Open in Editor</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <DiffViewer
+                                problemCode={f.problem_code}
+                                fixedCode={f.fixed_code}
+                                lineNumber={f.line_number}
+                                category={f.category}
+                                cweId={f.cwe_id}
+                                isApplied={false}
+                                onApplyFix={() => handleInspectRepoFile(f.file_path)}
+                              />
+
+                              <p className="text-[11px] text-zinc-400 leading-relaxed">{f.explanation}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : inspectorMode === "snippet" ? (
               <main className="flex-1 flex flex-col lg:flex-row overflow-hidden">
                 {/* Left 60%: Monaco Editor Panel */}
                 <section className="w-full lg:w-[60%] border-r border-white/[0.08] flex flex-col bg-[#09090B]">
