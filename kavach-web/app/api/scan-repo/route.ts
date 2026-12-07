@@ -25,11 +25,18 @@ const NOISE_DIR_SEGMENTS = new Set([
   "coverage",
   ".idea",
   ".vscode",
+  "tests",
+  "test",
+  "__tests__",
 ]);
 
 function isNoisePath(relPath: string): boolean {
   const lower = relPath.toLowerCase();
   if (lower.endsWith(".min.js") || lower.endsWith(".min.css") || lower.endsWith(".d.ts")) {
+    return true;
+  }
+  const base = lower.split("/").pop() || "";
+  if (base.startsWith("test_") || base.endsWith("_test.py") || base.endsWith("_test.go") || /\.(?:test|spec)\.[jt]sx?$/.test(base)) {
     return true;
   }
   const segments = lower.split("/");

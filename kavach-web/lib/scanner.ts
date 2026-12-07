@@ -81,6 +81,12 @@ function extractSanitizedIdentifiers(code: string): Set<string> {
     sanitized.add(m[1]);
   }
 
+  // Hardcoded URL origin literals (not arbitrary user-controlled SSRF)
+  const hardUrlRe = /\b(?:const|let|var)?\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::?=)\s*[\s\S]{0,120}?[`"']https?:\/\/[^`"'\n]+[`"']/g;
+  while ((m = hardUrlRe.exec(code)) !== null) {
+    sanitized.add(m[1]);
+  }
+
   // Guard checks with early exit
   for (let i = 0; i < lines.length; i++) {
     const win = lines.slice(i, Math.min(lines.length, i + 4)).join(" ");
@@ -153,6 +159,8 @@ export function scanCodeWithFallback(code: string, filename: string): ScanResult
     }
 
     const lineSanitized = lineUsesOnlySanitized(line, sanitized);
+    const isDefLine = /^(?:async\s+)?(?:def|class|function)\s+/.test(trimmed);
+    const codeNoQuotes = line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
 
     // 1. CWE-89 SQL Injection (Python, JS/TS, Go)
     if (!lineSanitized) {
@@ -215,9 +223,9 @@ export function scanCodeWithFallback(code: string, filename: string): ScanResult
     }
 
     // 3. CWE-78 Command Injection (Python, JS/TS, Go)
-    if (!lineSanitized) {
+    if (!isDefLine && !lineSanitized) {
       const isCmdInj =
-        (isPython && (/os\.(?:system|popen)\s*\([^"')]/.test(line) || /subprocess\.(?:run|Popen|call|check_output|check_call)\s*\([^)]*shell\s*=\s*True/i.test(line))) ||
+        (isPython && (/os\.(?:system|popen)\s*\([^"')]/.test(codeNoQuotes) || /subprocess\.(?:run|Popen|call|check_output|check_call)\s*\([^)]*shell\s*=\s*True/i.test(codeNoQuotes))) ||
         (isJs && /(?:child_?[pP]rocess\.)?(?:exec|execSync)\s*\(\s*(?:`[^`]*\$\{[^}]+\}[^`]*`|["'][^"']*["']\s*\+\s*[a-zA-Z_$])/.test(line)) ||
         (isGo && /exec\.Command(?:Context)?\s*\(\s*["'`](?:sh|bash|cmd)["'`]\s*,\s*["'`]-c["'`]/.test(line));
 
@@ -258,7 +266,7 @@ export function scanCodeWithFallback(code: string, filename: string): ScanResult
     }
 
     // 5. CWE-79 XSS (JS/TS/Python)
-    if (isJs && /dangerouslySetInnerHTML\s*=/.test(line) && !/DOMPurify\.sanitize/.test(line)) {
+    if (isJs && /dangerouslySetInnerHTML\s*=/.test(line) && !/DOMPurify\.sanitize/.test(line) && !/^\s*code:\s*`/.test(line)) {
       findings.push({
         line_number: lineNum,
         severity: "HIGH",
@@ -270,28 +278,32 @@ export function scanCodeWithFallback(code: string, filename: string): ScanResult
         language: langName,
         file_path: filename,
       });
-    } else if (!lineSanitized && isPython && /\b(?:HTMLResponse|render_template_string|Markup)\s*\([^"')]/.test(line) && !/html\.escape/.test(line)) {
-      findings.push({
-        line_number: lineNum,
-        severity: "HIGH",
-        category: "Cross-Site Scripting (XSS)",
-        cwe_id: "CWE-79",
-        problem_code: trimmed,
-        fixed_code: "HTMLResponse(html.escape(user_input))",
-        explanation: "Unescaped dynamic content rendered into an HTML response enables Cross-Site Scripting.",
-        language: "python",
-        file_path: filename,
-      });
+    } else if (!isDefLine && !lineSanitized && isPython && /\b(?:HTMLResponse|render_template_string|Markup)\s*\([^"')]/.test(codeNoQuotes) && !/html\.escape/.test(line)) {
+      // Only flag XSS when dynamic interpolation (+, %, f-string, .format) or explicit request/html variable is present
+      if (/f["']|\+|%|\.format\s*\(/.test(line)) {
+        findings.push({
+          line_number: lineNum,
+          severity: "HIGH",
+          category: "Cross-Site Scripting (XSS)",
+          cwe_id: "CWE-79",
+          problem_code: trimmed,
+          fixed_code: "HTMLResponse(html.escape(user_input))",
+          explanation: "Unescaped dynamic content rendered into an HTML response enables Cross-Site Scripting.",
+          language: "python",
+          file_path: filename,
+        });
+      }
     }
 
     // 6. CWE-95 / CWE-502 Code Execution & Insecure Deserialization
     if (
+      !isDefLine &&
       isPython &&
       !lineSanitized &&
-      (/(?<![.\w])eval\s*\([^"')].*\)/.test(line) ||
-        /\bpickle\.loads?\s*\(/.test(line) ||
-        (/\byaml\.load\s*\([^)]*\)/.test(line) && !/SafeLoader/.test(line)) ||
-        (/\btorch\.load\s*\([^)]*\)/.test(line) && !/weights_only\s*=\s*True/.test(line)))
+      (/(?<![.\w])eval\s*\([^"')].*\)/.test(codeNoQuotes) ||
+        /\bpickle\.loads?\s*\(/.test(codeNoQuotes) ||
+        (/\byaml\.load\s*\([^)]*\)/.test(codeNoQuotes) && !/SafeLoader/.test(line)) ||
+        (/\btorch\.load\s*\([^)]*\)/.test(codeNoQuotes) && !/weights_only\s*=\s*True/.test(line)))
     ) {
       const isPickle = /pickle/.test(line);
       const isYaml = /yaml\.load/.test(line);
@@ -319,7 +331,7 @@ export function scanCodeWithFallback(code: string, filename: string): ScanResult
         language: "python",
         file_path: filename,
       });
-    } else if (isJs && !lineSanitized && (/(?<![.\w])eval\s*\([^"')].*\)/.test(line) || /\bnew\s+Function\s*\([^"')].*\)/.test(line))) {
+    } else if (!isDefLine && isJs && !lineSanitized && (/(?<![.\w])eval\s*\([^"')].*\)/.test(codeNoQuotes) || /\bnew\s+Function\s*\([^"')].*\)/.test(codeNoQuotes))) {
       findings.push({
         line_number: lineNum,
         severity: "CRITICAL",
@@ -352,8 +364,8 @@ export function scanCodeWithFallback(code: string, filename: string): ScanResult
       }
     }
 
-    // 7. CWE-295 Disabled TLS Verification
-    if ((isPython && /verify\s*=\s*False\b/.test(line)) || (isJs && (/rejectUnauthorized\s*:\s*false\b/.test(line) || /NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']0["']/.test(line)))) {
+    // 8. CWE-295 Disabled TLS Verification
+    if ((isPython && /verify\s*=\s*False\b/.test(codeNoQuotes)) || (isJs && (/rejectUnauthorized\s*:\s*false\b/.test(codeNoQuotes) || /NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']0["']/.test(line)))) {
       findings.push({
         line_number: lineNum,
         severity: "CRITICAL",
