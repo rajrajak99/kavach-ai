@@ -239,6 +239,7 @@ _REPO_NOISE_DIRS = {
     ".git", "node_modules", ".next", "dist", "build", "out",
     "venv", ".venv", "env", "__pycache__", ".pytest_cache",
     "vendor", "target", "coverage", ".idea", ".vscode",
+    "tests", "test", "__tests__",
 }
 _REPO_SCAN_EXTS = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
@@ -307,7 +308,10 @@ def scan_github_tarball_bytes(
             parts = member.name.split("/", 1)
             rel_path = parts[1] if len(parts) == 2 else member.name
             low = rel_path.lower()
+            base_name = low.rsplit("/", 1)[-1]
             if not rel_path or low.endswith((".min.js", ".min.css", ".d.ts")):
+                continue
+            if base_name.startswith("test_") or base_name.endswith(("_test.py", "_test.go")) or re.search(r"\.(?:test|spec)\.[jt]sx?$", base_name):
                 continue
             if any(seg in _REPO_NOISE_DIRS for seg in low.split("/")[:-1]):
                 continue
