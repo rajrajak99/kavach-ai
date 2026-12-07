@@ -143,15 +143,10 @@ def discover_policy_file(start_path: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
-def load_custom_policy(config_path: Optional[str] = None, start_path: Optional[Path] = None) -> CustomPolicyConfig:
-    """Load and validate custom Kavach rules and org policy overrides."""
-    cfg_file = Path(config_path).resolve() if config_path else discover_policy_file(start_path)
-    if not cfg_file or not cfg_file.is_file():
-        return CustomPolicyConfig()
-
+def load_custom_policy_from_text(raw_text: str, source_label: str = "inline:.kavach.yml") -> CustomPolicyConfig:
+    """Parse and validate custom Kavach rules and org policy overrides from raw YAML/JSON text."""
     try:
-        raw_text = cfg_file.read_text(encoding="utf-8", errors="ignore")
-        doc = _parse_policy_document(raw_text)
+        doc = _parse_policy_document(raw_text or "")
     except Exception:
         return CustomPolicyConfig()
 
@@ -205,8 +200,22 @@ def load_custom_policy(config_path: Optional[str] = None, start_path: Optional[P
         rules=rules,
         exclude_paths=excludes,
         severity_overrides=overrides,
-        source_path=str(cfg_file),
+        source_path=source_label,
     )
+
+
+def load_custom_policy(config_path: Optional[str] = None, start_path: Optional[Path] = None) -> CustomPolicyConfig:
+    """Load and validate custom Kavach rules and org policy overrides."""
+    cfg_file = Path(config_path).resolve() if config_path else discover_policy_file(start_path)
+    if not cfg_file or not cfg_file.is_file():
+        return CustomPolicyConfig()
+
+    try:
+        raw_text = cfg_file.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return CustomPolicyConfig()
+
+    return load_custom_policy_from_text(raw_text, source_label=str(cfg_file))
 
 
 def evaluate_custom_rules_on_line(
