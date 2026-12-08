@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Union, Tuple
 
-KAVACH_VERSION = "1.6.0"
+KAVACH_VERSION = "1.6.1"
 
 _STARTER_KAVACH_YML = """# Kavach AI Policy & Custom Rules Configuration
 # Docs: https://github.com/rajrajak99/kavach-ai
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: rajrajak99/kavach-ai@v1.6.0
+      - uses: rajrajak99/kavach-ai@v1.6.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: 'CRITICAL'
@@ -118,6 +118,8 @@ def save_credentials(license_key: str, email: str, tier: str, expires: str) -> b
                 "tier": tier,
                 "expires": expires
             }, f, indent=2)
+        if sys.platform != "win32":
+            os.chmod(CREDS_FILE, 0o600)
         return True
     except Exception as e:
         print(f"Warning: Failed to save credentials to {CREDS_FILE}: {e}")
@@ -380,7 +382,7 @@ def scan_path(
                 print(f"[!] Warning: Dependency SCA analysis encountered an issue: {e}")
 
     crit_count = sum(1 for _, f in total_findings if f.severity == 'CRITICAL') + len(cross_file_findings)
-    sec_count = sum(1 for _, f in total_findings if f.severity == 'SECURITY')
+    sec_count = sum(1 for _, f in total_findings if f.severity in ('SECURITY', 'HIGH', 'MEDIUM'))
     perf_count = sum(1 for _, f in total_findings if f.severity == 'PERFORMANCE')
     reachable_cves = sum(1 for s in sca_findings if s.is_reachable)
 
@@ -399,7 +401,7 @@ def scan_path(
                 if fp_orig.resolve() not in modified_paths:
                     if f_orig.severity == "CRITICAL":
                         remaining_crit_count += 1
-                    elif f_orig.severity == "SECURITY":
+                    elif f_orig.severity in ("SECURITY", "HIGH", "MEDIUM"):
                         remaining_sec_count += 1
             for mod_p in modified_paths:
                 try:
@@ -408,7 +410,7 @@ def scan_path(
                     for rem_f in mod_res.get("findings", []):
                         if rem_f.severity == "CRITICAL":
                             remaining_crit_count += 1
-                        elif rem_f.severity == "SECURITY":
+                        elif rem_f.severity in ("SECURITY", "HIGH", "MEDIUM"):
                             remaining_sec_count += 1
                 except Exception:
                     pass

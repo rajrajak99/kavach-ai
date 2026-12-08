@@ -418,7 +418,7 @@ ${f.fixed_code}
   };
 
   return (
-    <div className="h-screen flex flex-row bg-[#09090B] select-none overflow-hidden font-sans">
+    <div className="h-screen flex flex-row bg-[#06080F] select-none overflow-hidden font-sans">
       {/* Sidebar Navigation */}
       <Sidebar
         activeView={activeView}
@@ -454,7 +454,7 @@ ${f.fixed_code}
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
                     placeholder="Enter any public GitHub repo (e.g. owner/repo or https://github.com/owner/repo)"
-                    className="flex-1 min-w-0 bg-[#111114] border border-white/[0.12] focus:border-emerald-500/60 rounded-lg px-3 py-1.5 text-xs font-mono text-white placeholder-zinc-500 outline-none transition-colors"
+                    className="flex-1 min-w-0 bg-[#0B0F19] border border-white/[0.12] focus:border-emerald-500/60 rounded-lg px-3 py-1.5 text-xs font-mono text-white placeholder-zinc-500 outline-none transition-colors"
                   />
                   <button
                     type="submit"
@@ -493,7 +493,7 @@ ${f.fixed_code}
             </div>
 
             {/* Mode Switcher Bar */}
-            <div className="h-10 bg-[#111114] border-b border-white/[0.08] px-4 sm:px-6 flex items-center justify-between shrink-0">
+            <div className="h-10 bg-[#0B0F19] border-b border-white/[0.08] px-4 sm:px-6 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-xs">
                 <span className="font-mono text-zinc-500 uppercase tracking-wider text-[10px]">Workspace Mode:</span>
                 <span className="font-medium text-[#FAFAFA] font-mono text-xs">
@@ -541,10 +541,10 @@ ${f.fixed_code}
             </div>
 
             {inspectorMode === "repo" ? (
-              <div className="flex-1 overflow-y-auto p-5 lg:p-6 bg-[#09090B]">
+              <div className="flex-1 overflow-y-auto p-5 lg:p-6 bg-[#06080F]">
                 <div className="max-w-6xl mx-auto space-y-5">
                   {isScanningRepo ? (
-                    <div className="p-10 rounded-xl bg-[#111114] border border-white/[0.08] text-center space-y-3 card-top-shine">
+                    <div className="p-10 rounded-xl bg-[#0B0F19] border border-white/[0.08] text-center space-y-3 card-top-shine">
                       <Loader2 className="w-8 h-8 text-emerald-400 animate-spin mx-auto" />
                       <h3 className="text-sm font-semibold text-white">
                         Fetching &amp; Scanning <span className="font-mono text-emerald-400">{repoInput}</span>...
@@ -562,7 +562,7 @@ ${f.fixed_code}
                       <p className="text-xs text-zinc-300 font-mono">{repoError}</p>
                     </div>
                   ) : !repoScanResult ? (
-                    <div className="p-8 rounded-xl bg-[#111114] border border-white/[0.08] text-center space-y-3 card-top-shine">
+                    <div className="p-8 rounded-xl bg-[#0B0F19] border border-white/[0.08] text-center space-y-3 card-top-shine">
                       <GitBranch className="w-7 h-7 text-emerald-400 mx-auto" />
                       <h3 className="text-sm font-semibold text-white">
                         Paste Any Public GitHub Repo Above to Scan in Seconds
@@ -574,7 +574,7 @@ ${f.fixed_code}
                   ) : (
                     <>
                       {/* Repo Summary Banner */}
-                      <div className="p-5 rounded-xl bg-[#111114] border border-white/[0.08] flex flex-col md:flex-row md:items-center justify-between gap-4 card-top-shine">
+                      <div className="p-5 rounded-xl bg-[#0B0F19] border border-white/[0.08] flex flex-col md:flex-row md:items-center justify-between gap-4 card-top-shine">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <a
@@ -638,7 +638,7 @@ ${f.fixed_code}
                           {repoScanResult.findings.map((f: any, idx: number) => (
                             <div
                               key={`repo-finding-${idx}`}
-                              className="p-4 rounded-xl bg-[#111114] border border-white/[0.08] space-y-3 card-top-shine"
+                              className="p-4 rounded-xl bg-[#0B0F19] border border-white/[0.08] space-y-3 card-top-shine"
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 flex-wrap">
@@ -697,9 +697,9 @@ ${f.fixed_code}
             ) : inspectorMode === "snippet" ? (
               <main className="flex-1 flex flex-col lg:flex-row overflow-hidden">
                 {/* Left 60%: Monaco Editor Panel */}
-                <section className="w-full lg:w-[60%] border-r border-white/[0.08] flex flex-col bg-[#09090B]">
+                <section className="w-full lg:w-[60%] border-r border-white/[0.08] flex flex-col bg-[#06080F]">
                   {/* Editor Header Bar */}
-                  <div className="h-10 bg-[#111114] border-b border-white/[0.08] px-4 flex items-center justify-between">
+                  <div className="h-10 bg-[#0B0F19] border-b border-white/[0.08] px-4 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                       <input
@@ -714,21 +714,20 @@ ${f.fixed_code}
 
                     <div className="flex items-center gap-2">
                       {/* Language Selector Dropdown */}
-                      <div className="flex items-center gap-1.5 bg-[#09090B] border border-white/[0.08] rounded px-2 py-0.5">
+                      <div className="flex items-center gap-1.5 bg-[#06080F] border border-white/[0.08] rounded px-2 py-0.5">
                         <span className="text-[10px] font-mono text-zinc-500 uppercase">Lang:</span>
                         <select
                           value={language}
                           onChange={(e) => handleLanguageChange(e.target.value)}
                           className="bg-transparent text-zinc-300 text-xs font-medium cursor-pointer outline-none"
                         >
-                          <option value="python" className="bg-[#111114] text-zinc-200">Python</option>
-                          <option value="javascript" className="bg-[#111114] text-zinc-200">JavaScript</option>
-                          <option value="typescript" className="bg-[#111114] text-zinc-200">TypeScript</option>
-                          <option value="cpp" className="bg-[#111114] text-zinc-200">C / C++</option>
-                          <option value="go" className="bg-[#111114] text-zinc-200">Go</option>
-                          <option value="terraform" className="bg-[#111114] text-zinc-200">Terraform</option>
-                          <option value="rust" className="bg-[#111114] text-zinc-200">Rust</option>
-                          <option value="java" className="bg-[#111114] text-zinc-200">Java</option>
+                          <option value="python" className="bg-[#0B0F19] text-zinc-200">Python</option>
+                          <option value="javascript" className="bg-[#0B0F19] text-zinc-200">JavaScript</option>
+                          <option value="typescript" className="bg-[#0B0F19] text-zinc-200">TypeScript</option>
+                          <option value="cpp" className="bg-[#0B0F19] text-zinc-200">C / C++</option>
+                          <option value="go" className="bg-[#0B0F19] text-zinc-200">Go</option>
+                          <option value="terraform" className="bg-[#0B0F19] text-zinc-200">Terraform</option>
+                          <option value="dockerfile" className="bg-[#0B0F19] text-zinc-200">Dockerfile</option>
                         </select>
                       </div>
 
@@ -737,17 +736,17 @@ ${f.fixed_code}
                         onChange={(e) => {
                           if (e.target.value) handleLoadSample(e.target.value);
                         }}
-                        className="bg-[#09090B] border border-white/[0.08] text-zinc-300 hover:text-white rounded px-2 py-0.5 text-xs font-medium cursor-pointer outline-none focus:border-emerald-500/50 transition-colors"
+                        className="bg-[#06080F] border border-white/[0.08] text-zinc-300 hover:text-white rounded px-2 py-0.5 text-xs font-medium cursor-pointer outline-none focus:border-emerald-500/50 transition-colors"
                         defaultValue=""
                       >
                         <option value="" disabled>Live Demos ▾</option>
-                        <option value="fastapi_sqli" className="bg-[#111114]">FastAPI SQLi (Py)</option>
-                        <option value="secrets_leak" className="bg-[#111114]">Secret Leaks (Py)</option>
-                        <option value="node_cmd_inj" className="bg-[#111114]">Command Inj (JS)</option>
-                        <option value="ts_xss_sqli" className="bg-[#111114]">Prisma SQLi + XSS (TS)</option>
-                        <option value="go_sqli" className="bg-[#111114]">Go SQL Injection (Go)</option>
-                        <option value="tf_open_infra" className="bg-[#111114]">Terraform Open S3/SG (TF)</option>
-                        <option value="cpp_buffer" className="bg-[#111114]">Buffer Overflow (C++)</option>
+                        <option value="fastapi_sqli" className="bg-[#0B0F19]">FastAPI SQLi (Py)</option>
+                        <option value="secrets_leak" className="bg-[#0B0F19]">Secret Leaks (Py)</option>
+                        <option value="node_cmd_inj" className="bg-[#0B0F19]">Command Inj (JS)</option>
+                        <option value="ts_xss_sqli" className="bg-[#0B0F19]">Prisma SQLi + XSS (TS)</option>
+                        <option value="go_sqli" className="bg-[#0B0F19]">Go SQL Injection (Go)</option>
+                        <option value="tf_open_infra" className="bg-[#0B0F19]">Terraform Open S3/SG (TF)</option>
+                        <option value="cpp_buffer" className="bg-[#0B0F19]">Buffer Overflow (C++)</option>
                       </select>
 
                       <button
@@ -781,7 +780,7 @@ ${f.fixed_code}
                   </div>
 
                   {/* Monaco Editor Container */}
-                  <div className="flex-1 min-h-[480px] lg:min-h-0 bg-[#09090B]">
+                  <div className="flex-1 min-h-[480px] lg:min-h-0 bg-[#06080F]">
                     <Editor
                       height="100%"
                       theme="kavach-dark"
@@ -811,7 +810,7 @@ ${f.fixed_code}
                 </section>
 
                 {/* Right 40%: Audit & Remediation Panel */}
-                <section className="w-full lg:w-[40%] bg-[#09090B] p-4 lg:p-5 flex flex-col overflow-y-auto">
+                <section className="w-full lg:w-[40%] bg-[#06080F] p-4 lg:p-5 flex flex-col overflow-y-auto">
                   {/* Posture Scorecard */}
                   <Scorecard
                     score={posture.score}
@@ -837,7 +836,7 @@ ${f.fixed_code}
                     </div>
 
                     {!code.trim() ? (
-                      <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-6 text-center card-top-shine">
+                      <div className="rounded-xl border border-white/[0.08] bg-[#0B0F19] p-6 text-center card-top-shine">
                         <div className="w-9 h-9 rounded-full bg-white/[0.04] text-zinc-400 flex items-center justify-center mx-auto mb-2 border border-white/[0.08]">
                           <Code2 className="w-4 h-4" />
                         </div>
@@ -908,7 +907,7 @@ ${f.fixed_code}
                           />
 
                           {/* Taint Flow Trace */}
-                          <div className="px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] text-[11px] text-zinc-300 mb-3">
+                          <div className="px-3 py-2 rounded-lg bg-[#0B0F19] border border-white/[0.08] text-[11px] text-zinc-300 mb-3">
                             <div className="flex items-center gap-1.5 text-zinc-400 mb-1 font-mono text-[10.5px]">
                               <span className="font-medium text-zinc-300">AST Taint Trace:</span>
                               <span className="text-red-400">Source L{f.line_number}</span>

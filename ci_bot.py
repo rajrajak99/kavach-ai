@@ -250,9 +250,14 @@ def post_inline_pr_review(
         if not (f.fixed_code and f.fixed_code.strip()) or line_num <= 0:
             continue
         indent_prefix = item.get("indent", "")
-        suggestion_body = f.fixed_code
-        if indent_prefix and not suggestion_body.startswith((" ", "\t")):
-            suggestion_body = indent_prefix + suggestion_body
+        raw_lines = f.fixed_code.splitlines()
+        if indent_prefix:
+            suggestion_body = "\n".join(
+                (indent_prefix + ln.lstrip()) if ln.strip() else ""
+                for ln in raw_lines
+            )
+        else:
+            suggestion_body = "\n".join(raw_lines)
         body = (
             f"🛡️ **Kavach AI (`{f.cwe_id or 'SECURITY'}`):** {f.category}\n\n"
             f"{f.explanation}\n\n"

@@ -5,6 +5,7 @@ and triggers automatic GitHub auto-merge (gh pr merge --auto) upon 100% test pas
 """
 
 import os
+import sys
 import ast
 import subprocess
 import tempfile
@@ -118,6 +119,11 @@ class AutonomousSecurityAgent:
             if test_command:
                 try:
                     cmd_tokens = shlex.split(test_command) if isinstance(test_command, str) else list(test_command)
+                    if cmd_tokens and not shutil.which(cmd_tokens[0]):
+                        if cmd_tokens[0] in ("python", "python3"):
+                            cmd_tokens[0] = sys.executable
+                        elif cmd_tokens[0] == "pytest":
+                            cmd_tokens = [sys.executable, "-m", "pytest"] + cmd_tokens[1:]
                     res = subprocess.run(
                         cmd_tokens,
                         cwd=str(self.repo_dir),

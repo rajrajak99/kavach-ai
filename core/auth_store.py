@@ -174,10 +174,11 @@ class AccountStore:
         email: str,
         password: Optional[str] = None,
         tier: str = "PRO",
-        payment_id: Optional[str] = None
+        payment_id: Optional[str] = None,
+        license_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Creates or updates a user account, generating an HMAC-signed license key.
+        Creates or updates a user account, preserving a verified license_key or generating a fresh HMAC-signed key.
         Returns the sanitized user dictionary.
         """
         clean_email = email.strip().lower()
@@ -186,8 +187,9 @@ class AccountStore:
         # Check existing user
         existing = self.get_user_by_email(clean_email, include_secrets=True)
 
-        # Generate fresh HMAC-SHA256 signed license key
-        license_key = generate_signed_license(clean_email, tier=tier)
+        # Use caller-provided signed license key if valid; otherwise generate fresh HMAC-SHA256 key
+        if not license_key or not verify_signed_license(license_key).get("valid"):
+            license_key = generate_signed_license(clean_email, tier=tier)
 
         if existing:
             pwd_hash = existing.get("password_hash")

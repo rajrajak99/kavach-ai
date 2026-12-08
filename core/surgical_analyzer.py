@@ -19,6 +19,7 @@ from .remediation import (
 from .custom_rules import CustomPolicyConfig, load_custom_policy, evaluate_custom_rules_on_line
 from .polyglot.ts_scanner import (
     TSScanner,
+    strip_ts_annotations,
     extract_js_sanitized_vars,
     expr_uses_only_sanitized_or_safe,
 )
@@ -1756,14 +1757,6 @@ class SurgicalAnalyzer:
 
         lines_by_num: Dict[int, str] = {}
         changed_line_nums: Set[int] = set()
-        js_sanitized: Set[str] = set()
-        seen_js: Set[Tuple[int, str]] = set()
-        full_js_code = ""
-        if lang == "javascript":
-            max_ln = max(lines_by_num.keys()) if lines_by_num else 0
-            full_js_code = "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln + 1)])
-            js_sanitized = extract_js_sanitized_vars(full_js_code)
-
         for hunk in file_diff.hunks:
             for cl in hunk.lines:
                 if cl.line_number_new:
@@ -1845,9 +1838,11 @@ class SurgicalAnalyzer:
         js_sanitized: Set[str] = set()
         seen_js: Set[Tuple[int, str]] = set()
         full_js_code = ""
+        is_ts_file = bool(fname and fname.lower().endswith((".ts", ".tsx")))
         if lang == "javascript":
             max_ln = max(lines_by_num.keys()) if lines_by_num else 0
-            full_js_code = "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln + 1)])
+            raw_js_code = "\n".join([lines_by_num.get(i, "") for i in range(1, max_ln + 1)])
+            full_js_code = strip_ts_annotations(raw_js_code) if is_ts_file else raw_js_code
             js_sanitized = extract_js_sanitized_vars(full_js_code)
 
         for hunk in file_diff.hunks:
@@ -1941,6 +1936,7 @@ class SurgicalAnalyzer:
 
                 # ==================== JAVASCRIPT / TYPESCRIPT RULES ====================
                 elif lang == "javascript":
+                    js_line_eval = strip_ts_annotations(line_str) if is_ts_file else line_str
                     # 1. JS Secrets
                     for pat, label, cwe in self.JS_SECRET_PATTERNS:
                         m = re.search(pat, line_str)
@@ -1970,7 +1966,7 @@ class SurgicalAnalyzer:
                             break
 
                     # 2. JS SQL Injection
-                    if not expr_uses_only_sanitized_or_safe(line_str, js_sanitized):
+                    if not expr_uses_only_sanitized_or_safe(js_line_eval, js_sanitized):
                         for pat, label, cwe in self.JS_SQLI_PATTERNS:
                             if re.search(pat, line_str):
                                 seen_js.add((line_num, cwe))
@@ -1989,7 +1985,7 @@ class SurgicalAnalyzer:
                                 break
 
                     # 3. JS Command Injection
-                    if not expr_uses_only_sanitized_or_safe(line_str, js_sanitized):
+                    if not expr_uses_only_sanitized_or_safe(js_line_eval, js_sanitized):
                         for pat, label, cwe in self.JS_COMMAND_INJECTION_PATTERNS:
                             if re.search(pat, line_str):
                                 seen_js.add((line_num, cwe))
@@ -2008,7 +2004,7 @@ class SurgicalAnalyzer:
                                 break
 
                     # 4. JS eval / Code Execution
-                    if not expr_uses_only_sanitized_or_safe(line_str, js_sanitized):
+                    if not expr_uses_only_sanitized_or_safe(js_line_eval, js_sanitized):
                         for pat, label, cwe in self.JS_EVAL_PATTERNS:
                             if re.search(pat, line_str):
                                 seen_js.add((line_num, cwe))
@@ -2325,7 +2321,7 @@ class SurgicalAnalyzer:
             all_findings.extend(findings)
 
         crit_count = sum(1 for f in all_findings if f.severity == 'CRITICAL')
-        sec_count = sum(1 for f in all_findings if f.severity == 'SECURITY')
+        sec_count = sum(1 for f in all_findings if f.severity in ('SECURITY', 'HIGH', 'MEDIUM'))
         perf_count = sum(1 for f in all_findings if f.severity == 'PERFORMANCE')
 
         syntax_errors = [fd.syntax_error for fd in file_diffs if getattr(fd, 'syntax_error', None)]

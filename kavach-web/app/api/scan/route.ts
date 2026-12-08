@@ -36,12 +36,28 @@ export async function POST(req: NextRequest) {
 
     // Execute Python AST Bridge (falls back to pure TypeScript scanner on pure serverless)
     const result = await new Promise<any>((resolve) => {
+      let settled = false;
+      const done = (val: any) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(killTimer);
+          resolve(val);
+        }
+      };
+
       const py = spawn(pyBin, [scriptPath, "--filename", filename], {
         cwd,
         env: { ...process.env, PYTHONPATH: cwd },
       });
       let stdout = "";
       let stderr = "";
+
+      const killTimer = setTimeout(() => {
+        try {
+          py.kill("SIGKILL");
+        } catch {}
+        done(scanCodeWithFallback(code, filename));
+      }, 8000);
 
       py.stdout.on("data", (data) => {
         stdout += data.toString();
@@ -51,26 +67,34 @@ export async function POST(req: NextRequest) {
         stderr += data.toString();
       });
 
+      py.stdin.on("error", () => {
+        // Prevent unhandled EPIPE if Python process exits before stdin flush completes
+      });
+
       py.on("close", (exitCode) => {
         if (exitCode !== 0) {
           console.error("Python bridge error:", stderr);
-          return resolve(scanCodeWithFallback(code, filename));
+          return done(scanCodeWithFallback(code, filename));
         }
         try {
-          resolve(JSON.parse(stdout));
+          done(JSON.parse(stdout));
         } catch {
           console.error("Failed to parse Python output:", stdout);
-          resolve(scanCodeWithFallback(code, filename));
+          done(scanCodeWithFallback(code, filename));
         }
       });
 
       py.on("error", (err) => {
         console.warn("Python spawn failed, using deterministic AST fallback:", err);
-        resolve(scanCodeWithFallback(code, filename));
+        done(scanCodeWithFallback(code, filename));
       });
 
-      py.stdin.write(code);
-      py.stdin.end();
+      try {
+        py.stdin.write(code);
+        py.stdin.end();
+      } catch {
+        done(scanCodeWithFallback(code, filename));
+      }
     });
 
     return NextResponse.json({

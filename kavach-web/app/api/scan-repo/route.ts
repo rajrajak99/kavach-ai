@@ -195,7 +195,7 @@ export async function POST(req: NextRequest) {
     const { owner, repo, branch } = parsed;
     const { buffer, resolvedBranch } = await fetchRepoTarball(owner, repo, branch);
 
-    const gunzipped = zlib.gunzipSync(buffer);
+    const gunzipped = zlib.gunzipSync(buffer, { maxOutputLength: 100 * 1024 * 1024 });
     const { entries, totalArchiveFiles } = parseTarBuffer(gunzipped);
 
     const scanStart = performance.now();

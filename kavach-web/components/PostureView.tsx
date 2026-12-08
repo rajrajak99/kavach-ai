@@ -108,7 +108,7 @@ export default function PostureView() {
             const timestamp = new Date().toISOString();
             const auditDossier = `# 🛡️ KAVACH AI — EXECUTIVE APPLICATION SECURITY & COMPLIANCE DOSSIER
 **Generated At:** ${timestamp}
-**Verification Engine:** Deterministic AST Intra-Procedural Engine v1.5.0
+**Verification Engine:** Deterministic AST Intra-Procedural Engine v1.6.0
 **Overall Security Posture:** Grade A+ (98/100) — Enterprise Certified
 **Audit Integrity Hash (SHA-256):** e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 

@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
+const plusJakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  variable: "--font-inter",
+  variable: "--font-jakarta",
   display: "swap",
 });
 
@@ -15,10 +15,11 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Kavach AI — Enterprise Pre-Merge Security Gate & 1-Click Self-Healing",
-  description: "AST-based, sub-16ms pre-merge security gate for modern engineering teams with 0% false positives and 1-click compile-ready self-healing patches.",
+  title: "Kavach AI — Aegis AST Security Gate & 1-Click Self-Healing",
+  description:
+    "Deterministic sub-16ms pre-merge security gate for Python, TypeScript, Go, C++, and Terraform with 0% false positives and 1-click self-healing patches.",
   icons: {
-    icon: "/favicon.ico",
+    icon: "/favicon.svg",
   },
 };
 
@@ -28,8 +29,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`dark ${inter.variable} ${jetbrainsMono.variable}`}>
-      <body className="bg-obsidian-950 text-slateText-primary min-h-screen font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-300">
+    <html lang="en" className={`dark ${plusJakarta.variable} ${jetbrainsMono.variable}`}>
+      <body className="bg-[#06080F] text-[#F8FAFC] min-h-screen font-sans antialiased selection:bg-sky-500/25 selection:text-sky-200">
         {children}
       </body>
     </html>

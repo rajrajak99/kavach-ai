@@ -116,14 +116,21 @@ def verify_signed_license(
     except Exception:
         return {"valid": False, "email": "", "tier": "", "expires": "", "error": "Invalid email encoding"}
     
-    # Verify HMAC (accept 32-char modern signature or 12-char legacy signature)
+    # Verify HMAC (accept 32-char modern signature or 12-char legacy signature across active & web fallback secrets)
     payload = f"KAVACH-{tier}-{b64_email}-{exp_date}"
-    secret = get_master_secret(master_secret)
-    full_sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest().upper()
-    expected_sig_32 = full_sig[:32]
-    expected_sig_12 = full_sig[:12]
-    
-    if not (hmac.compare_digest(sig.upper(), expected_sig_32) or hmac.compare_digest(sig.upper(), expected_sig_12)):
+    candidate_secrets = [get_master_secret(master_secret)]
+    if master_secret is None and not (os.getenv("KAVACH_MASTER_SECRET") or os.getenv("KAVACH_MASTER_SIGNING_KEY")):
+        if "kavach_master_hmac_secret_2026" not in candidate_secrets:
+            candidate_secrets.append("kavach_master_hmac_secret_2026")
+
+    sig_matched = False
+    for sec in candidate_secrets:
+        full_sig = hmac.new(sec.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest().upper()
+        if hmac.compare_digest(sig.upper(), full_sig[:32]) or hmac.compare_digest(sig.upper(), full_sig[:12]):
+            sig_matched = True
+            break
+
+    if not sig_matched:
         return {"valid": False, "email": email, "tier": tier, "expires": exp_date, "error": "Cryptographic signature verification failed (tampered key)"}
     
     # Check expiration

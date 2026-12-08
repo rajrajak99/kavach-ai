@@ -10,10 +10,10 @@ const config: Config = {
     extend: {
       colors: {
         obsidian: {
-          950: "#09090B", // App background
-          900: "#111114", // Elevated cards & sidebar
-          850: "#18181D", // Hover & inputs
-          800: "#222228", // Active states
+          950: "#06080F", // App background
+          900: "#0B0F19", // Elevated cards & sidebar
+          850: "#111827", // Hover & inputs
+          800: "#1E293B", // Active states
           700: "rgba(255, 255, 255, 0.08)", // Hairline borders
           600: "rgba(255, 255, 255, 0.14)", // Hover borders
         },
@@ -48,7 +48,7 @@ const config: Config = {
         },
       },
       fontFamily: {
-        sans: ["var(--font-inter)", "Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
+        sans: ["var(--font-jakarta)", "Plus Jakarta Sans", "Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
         mono: ["var(--font-mono)", "JetBrains Mono", "SFMono-Regular", "Menlo", "Monaco", "Consolas", "monospace"],
       },
       borderColor: {

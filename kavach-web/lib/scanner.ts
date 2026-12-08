@@ -113,11 +113,32 @@ function extractSanitizedIdentifiers(code: string): Set<string> {
 
 function lineUsesOnlySanitized(line: string, sanitized: Set<string>): boolean {
   if (sanitized.size === 0) return false;
-  const list = Array.from(sanitized);
-  for (let i = 0; i < list.length; i++) {
-    if (new RegExp(`\\b${list[i]}\\b`).test(line)) return true;
-  }
-  return false;
+  let s = line.replace(/^\s*(?:(?:const|let|var)\s+)?[a-zA-Z_$][a-zA-Z0-9_$]*\s*(?::=|=)\s*/, "");
+  const interpolated: string[] = [];
+  s = s.replace(/`([^`]*)`/g, (_, inner: string) => {
+    const matches = inner.match(/\$\{([^}]+)\}/g) || [];
+    matches.forEach((m) => interpolated.push(m.slice(2, -1)));
+    return " ";
+  });
+  s = s.replace(/\bf(["'])(.*?)\1/g, (_, _q: string, inner: string) => {
+    const matches = inner.match(/\{([^}]+)\}/g) || [];
+    matches.forEach((m) => interpolated.push(m.slice(1, -1)));
+    return " ";
+  });
+  s = s.replace(/"[^"]*"|'[^']*'/g, " ") + " " + interpolated.join(" ");
+  s = s.replace(/(?:[a-zA-Z_$][a-zA-Z0-9_$]*\.)*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\(/g, "(");
+  s = s.replace(/\.[a-zA-Z_$][a-zA-Z0-9_$]*/g, " ");
+  const idents = s.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) || [];
+  const ignore = new Set([
+    "await", "async", "const", "let", "var", "return", "new", "function", "def",
+    "true", "false", "True", "False", "None", "null", "undefined", "shell", "check",
+    "err", "error", "stdout", "stderr", "res", "req", "ctx", "c", "w", "r",
+    "db", "tx", "pool", "client", "cursor", "session", "conn", "prisma", "_prisma",
+    "sequelize", "knex", "os", "subprocess", "child_process", "exec", "fmt", "http",
+    "String", "Number", "Boolean", "Object", "Array", "Math", "JSON", "str", "int",
+  ]);
+  const varsUsed = idents.filter((id) => !ignore.has(id) && !(id.length > 1 && id === id.toUpperCase()));
+  return varsUsed.length > 0 && varsUsed.every((v) => sanitized.has(v));
 }
 
 export function scanCodeWithFallback(code: string, filename: string): ScanResult {

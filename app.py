@@ -22,6 +22,7 @@ Billion-Dollar Enterprise SaaS Design System (Linear / Stripe / Vercel):
 import sys
 import os
 from pathlib import Path
+from typing import Optional, List, Dict, Any, Tuple, Set
 
 # Force repo root to index 0 of sys.path to guarantee local modules take precedence
 _REPO_ROOT = str(Path(__file__).resolve().parent)
@@ -332,7 +333,7 @@ def scan_github_tarball_bytes(
 
     scan_ms = round((time.perf_counter() - t_scan0) * 1000.0, 1)
     crit = sum(1 for _, f in all_findings if f.severity == "CRITICAL")
-    sec = sum(1 for _, f in all_findings if f.severity == "SECURITY")
+    sec = sum(1 for _, f in all_findings if f.severity in ("SECURITY", "HIGH", "MEDIUM"))
     perf = sum(1 for _, f in all_findings if f.severity == "PERFORMANCE")
     status = "FAILED" if (crit > 0 or sec > 0) else "PASSED"
 
@@ -797,7 +798,7 @@ def claim_free_trial(email: str, tier: str = "PRO"):
                 records = []
         records.append({
             "email": clean_email,
-            "tier": tier,
+            "tier": trial_tier,
             "license_key": trial_key,
             "issued_at": datetime.datetime.now().isoformat(),
             "expires_in_days": 30
@@ -964,10 +965,15 @@ def apply_patch_to_editor(problem_code: str, fixed_code: str, line_number: Optio
 
     if line_number and 1 <= line_number <= len(lines):
         target_line = lines[line_number - 1]
-        if problem_code.strip() in target_line or target_line.strip() == problem_code.strip():
+        prob_first = problem_code.strip().splitlines()[0].strip() if problem_code.strip() else ""
+        if (
+            problem_code.strip() in target_line
+            or target_line.strip() == problem_code.strip()
+            or (prob_first and prob_first in target_line)
+        ):
             indent = target_line[:len(target_line) - len(target_line.lstrip())]
             indented_fixed = "\n".join(
-                fl if fl.startswith((" ", "\t")) or not indent else (indent + fl)
+                (indent + fl.lstrip()) if fl.strip() else ""
                 for fl in fixed_code.splitlines()
             )
             lines[line_number - 1] = indented_fixed + "\n"
@@ -1250,9 +1256,10 @@ def get_enterprise_css() -> str:
         gap: 0 !important;
     }
     div[data-testid="stVerticalBlockBorderWrapper"] {
-        border: 1px solid #252B35 !important;
-        border-radius: 8px !important;
-        background: #11151B !important;
+        border: 1px solid rgba(148, 163, 184, 0.14) !important;
+        border-radius: 10px !important;
+        background: #0F1523 !important;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.28) !important;
         padding: 12px 14px !important;
     }
     div[data-testid="stVerticalBlockBorderWrapper"] > div {
@@ -1263,7 +1270,7 @@ def get_enterprise_css() -> str:
        3. ENTERPRISE SIDEBAR ARCHITECTURE & NAVIGATION
        ========================================================================= */
     section[data-testid="stSidebar"] {
-        background-color: #0B0E14 !important;
+        background-color: #0B0F19 !important;
         border-right: 1px solid #1E293B !important;
     }
     section[data-testid="stSidebar"] > div {
@@ -1319,12 +1326,12 @@ def get_enterprise_css() -> str:
     }
     /* Subtle Active Navigation Indicator */
     section[data-testid="stSidebar"] div[data-testid="stRadio"] label:has(input:checked) {
-        background: linear-gradient(90deg, rgba(16, 185, 129, 0.12) 0%, rgba(15, 20, 30, 0.8) 100%) !important;
-        border-color: rgba(16, 185, 129, 0.3) !important;
-        border-left: 3px solid #10B981 !important;
+        background: linear-gradient(90deg, rgba(56, 189, 248, 0.14) 0%, rgba(99, 102, 241, 0.08) 100%) !important;
+        border-color: rgba(56, 189, 248, 0.28) !important;
+        border-left: 3px solid #38BDF8 !important;
         color: #FFFFFF !important;
         font-weight: 600 !important;
-        box-shadow: 0 2px 10px rgba(16, 185, 129, 0.12) !important;
+        box-shadow: 0 2px 12px rgba(56, 189, 248, 0.15) !important;
     }
     section[data-testid="stSidebar"] div[data-testid="stRadio"] label:has(input:checked) span {
         color: #FFFFFF !important;
@@ -1353,7 +1360,7 @@ def get_enterprise_css() -> str:
     button[data-testid="stSidebarCollapseButton"] {
         display: flex !important;
         visibility: visible !important;
-        color: #10B981 !important;
+        color: #38BDF8 !important;
     }
     div[data-testid="stSidebarCollapsedControl"] {
         position: fixed !important;
@@ -1462,18 +1469,18 @@ def get_enterprise_css() -> str:
         transition: all 0.12s ease !important;
     }
     div[data-testid="stButton"] > button[kind="primary"] {
-        background: linear-gradient(135deg, #10B981 0%, #059669 100%) !important;
-        color: #040D0A !important;
-        font-weight: 700 !important;
+        background: linear-gradient(135deg, #0EA5E9 0%, #6366F1 100%) !important;
+        color: #FFFFFF !important;
+        font-weight: 600 !important;
         padding: 0 18px !important;
-        border: 1px solid rgba(255, 255, 255, 0.25) !important;
-        box-shadow: 0 2px 16px rgba(16, 185, 129, 0.38) !important;
+        border: 1px solid rgba(186, 230, 253, 0.28) !important;
+        box-shadow: 0 2px 18px rgba(56, 189, 248, 0.28) !important;
         letter-spacing: -0.01em !important;
     }
     div[data-testid="stButton"] > button[kind="primary"]:hover {
-        background: linear-gradient(135deg, #34D399 0%, #10B981 100%) !important;
-        color: #040D0A !important;
-        box-shadow: 0 4px 24px rgba(16, 185, 129, 0.58) !important;
+        background: linear-gradient(135deg, #38BDF8 0%, #818CF8 100%) !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 4px 24px rgba(99, 102, 241, 0.45) !important;
         transform: translateY(-1px) !important;
     }
     div[data-testid="stButton"] > button[kind="secondary"] {
@@ -2003,19 +2010,33 @@ st.markdown(get_enterprise_css(), unsafe_allow_html=True)
 with st.sidebar:
     # ----------------- REFINED LOGO & BRANDING HEADER -----------------
     st.markdown("""
-    <div style="display:flex; align-items:center; gap:10px; padding:4px 0 14px 0; border-bottom:1px solid #1E293B; margin-bottom:14px;">
-        <div style="width:34px; height:34px; border-radius:8px; background:rgba(16, 185, 129, 0.08); border:1px solid rgba(16, 185, 129, 0.25); display:flex; align-items:center; justify-content:center; flex-shrink:0; box-shadow: 0 0 12px rgba(16, 185, 129, 0.15);">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M12 2L4 5V11C4 16.55 7.42 21.74 12 23C16.58 21.74 20 16.55 20 11V5L12 2Z" fill="#10B981" fill-opacity="0.20" stroke="#10B981" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M12 8V12M12 16H12.01" stroke="#10B981" stroke-width="2" stroke-linecap="round"/>
+    <div style="display:flex; align-items:center; gap:11px; padding:6px 0 16px 0; border-bottom:1px solid rgba(148, 163, 184, 0.14); margin-bottom:14px;">
+        <div style="width:36px; height:36px; flex-shrink:0; filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.28));">
+            <svg width="36" height="36" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <linearGradient id="stShieldGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#38BDF8"/>
+                        <stop offset="55%" stop-color="#6366F1"/>
+                        <stop offset="100%" stop-color="#818CF8"/>
+                    </linearGradient>
+                    <linearGradient id="stInnerGrad" x1="16" y1="12" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.24"/>
+                        <stop offset="100%" stop-color="#6366F1" stop-opacity="0.06"/>
+                    </linearGradient>
+                </defs>
+                <rect x="2" y="2" width="60" height="60" rx="16" fill="#0B0F19" stroke="url(#stShieldGrad)" stroke-opacity="0.5" stroke-width="1.8"/>
+                <path d="M32 10L50 17.2V31.5C50 43.2 42.3 51.6 32 55C21.7 51.6 14 43.2 14 31.5V17.2L32 10Z" fill="url(#stInnerGrad)" stroke="url(#stShieldGrad)" stroke-width="2.4" stroke-linejoin="round"/>
+                <path d="M25 22V42" stroke="#F8FAFC" stroke-width="3.4" stroke-linecap="round"/>
+                <path d="M39.5 22L28.5 32L39.5 42" stroke="#BAE6FD" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="32" cy="16.5" r="2.2" fill="#38BDF8"/>
             </svg>
         </div>
         <div style="flex-grow:1; min-width:0;">
-            <div style="display:flex; align-items:center; gap:6px;">
-                <span style="font-size:15px; font-weight:700; color:#F8FAFC; letter-spacing:-0.02em;">Kavach AI</span>
-                <span style="background:rgba(16, 185, 129, 0.12); color:#10B981; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; border:1px solid rgba(16, 185, 129, 0.3); font-family:'JetBrains Mono',monospace;">v1.6.0</span>
+            <div style="display:flex; align-items:center; gap:7px;">
+                <span style="font-size:15.5px; font-weight:800; background:linear-gradient(90deg,#F8FAFC 0%,#BAE6FD 100%); -webkit-background-clip:text; -webkit-text-fill-color:transparent; letter-spacing:-0.025em;">Kavach AI</span>
+                <span style="background:rgba(56, 189, 248, 0.12); color:#38BDF8; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; border:1px solid rgba(56, 189, 248, 0.3); font-family:'JetBrains Mono',monospace;">v1.6.1</span>
             </div>
-            <div style="font-size:11px; color:#64748B; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Deterministic AST Security</div>
+            <div style="font-size:11px; color:#94A3B8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Aegis AST Security Engine</div>
         </div>
     </div>
     """, unsafe_allow_html=True)

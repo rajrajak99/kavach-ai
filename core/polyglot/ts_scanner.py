@@ -186,19 +186,45 @@ def extract_js_sanitized_vars(code: str) -> Set[str]:
 def expr_uses_only_sanitized_or_safe(expr: str, sanitized: Set[str]) -> bool:
     """
     Returns True if `expr` references at least one sanitized variable (or inline
-    sanitizer) and no unsanitized user-input variable.
+    sanitizer) and EVERY variable referenced in the sink expression is sanitized.
     """
-    if re.search(
-        r"\b(?:parseInt|parseFloat|Number|path\.basename|encodeURIComponent|escapeHtml|DOMPurify\.sanitize|sanitizeHtml)\s*\(",
-        expr,
-    ):
-        return True
-    # Strip string literals before checking identifiers
-    no_strings = re.sub(r"`[^`]*`|\"[^\"]*\"|'[^']*'", " ", expr)
-    idents = re.findall(r"\b([a-zA-Z_$][a-zA-Z0-9_$]*)\b", no_strings)
-    ignore = {"String", "Boolean", "Object", "Array", "Math", "JSON", "console", "err", "stdout", "stderr", "await"}
-    vars_used = [i for i in idents if i not in ignore]
-    return bool(vars_used) and any(v in sanitized for v in vars_used)
+    # Remove left-hand variable declaration if full line is passed
+    s = re.sub(r"^\s*(?:const|let|var)\s+[a-zA-Z_$][a-zA-Z0-9_$]*\s*=\s*", "", expr)
+    # Replace inline sanitizer calls with a sentinel token so mixed expressions still check other vars
+    inline_san_re = re.compile(
+        r"\b(?:parseInt|parseFloat|Number|path\.basename|encodeURIComponent|escapeHtml|DOMPurify\.sanitize|isoDompurify\.sanitize|sanitizeHtml|validator\.escape|he\.encode)\s*\([^()]*\)"
+    )
+    s = inline_san_re.sub(" __SANITIZED__ ", s)
+
+    # Extract interpolated expressions from backtick template literals before stripping strings
+    interpolated: List[str] = []
+    def _extract_tpl(m: re.Match) -> str:
+        for inner_expr in re.findall(r"\$\{([^}]+)\}", m.group(0)):
+            interpolated.append( inline_san_re.sub(" __SANITIZED__ ", inner_expr) )
+        return " "
+
+    s = re.sub(r"`[^`]*`", _extract_tpl, s)
+    s = re.sub(r'"[^"]*"|\'[^\']*\'', " ", s)
+    if interpolated:
+        s = s + " " + " ".join(interpolated)
+
+    # Strip function/method invocation names (e.g., child_process.exec(, db.query(, path.join()
+    s = re.sub(r"(?:[a-zA-Z_$][a-zA-Z0-9_$]*\.)*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\(", "(", s)
+    # Strip object property access tails (.prop) and object literal keys (key:)
+    s = re.sub(r"\.[a-zA-Z_$][a-zA-Z0-9_$]*", " ", s)
+    s = re.sub(r"\b[a-zA-Z_$][a-zA-Z0-9_$]*\s*:", " ", s)
+
+    idents = re.findall(r"\b([a-zA-Z_$][a-zA-Z0-9_$]*)\b", s)
+    ignore = {
+        "String", "Boolean", "Object", "Array", "Math", "JSON", "Number",
+        "console", "err", "error", "stdout", "stderr", "stdin", "await", "async",
+        "const", "let", "var", "return", "new", "function", "true", "false", "null", "undefined",
+        "res", "req", "ctx", "next", "db", "pool", "client", "prisma", "_prisma",
+        "sequelize", "knex", "fs", "fsPromises", "path", "child_process", "process",
+        "__html", "utf8",
+    }
+    vars_used = [i for i in idents if i not in ignore and not (len(i) > 1 and i.isupper() and i != "__SANITIZED__")]
+    return bool(vars_used) and all((v in sanitized or v == "__SANITIZED__") for v in vars_used)
 
 
 class TSScanner:

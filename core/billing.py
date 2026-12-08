@@ -170,17 +170,31 @@ class BillingManager:
 
         tier_short = "PRO" if target_tier == "DEVELOPER_PRO" else "TEAM"
 
-        # Validate client-provided license key signature if supplied; otherwise mint fresh signed key
+        # Verify HMAC redirect signature when provided or when strict redirect signing is enforced
+        sig = (get_single("sig") or get_single("signature")).strip()
+        require_signed = os.getenv("KAVACH_REQUIRE_SIGNED_REDIRECT", "").strip().lower() in ("1", "true", "yes")
+        if sig or require_signed:
+            import hmac
+            import hashlib
+            from kavach_license import get_master_secret
+            secret = os.getenv("KAVACH_WEBHOOK_SECRET") or get_master_secret()
+            payload = f"{payment_id}:{status}:{target_tier}"
+            expected_sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+            if not sig or not hmac.compare_digest(sig.lower(), expected_sig.lower()):
+                logger.warning("Billing activation rejected: invalid or missing redirect HMAC signature")
+                return None
+
+        # Validate client-provided license key signature if supplied — fail closed on tampered keys
         if license_key:
             try:
                 from kavach_license import verify_signed_license
                 v_res = verify_signed_license(license_key)
                 if not v_res.get("valid"):
-                    logger.warning("Billing activation: client supplied invalid license key signature, minting fresh key")
-                    license_key = ""
+                    logger.warning("Billing activation rejected: client supplied invalid license key signature")
+                    return None
             except Exception as e:
                 logger.error(f"License verification error during billing activation: {e}")
-                license_key = ""
+                return None
 
         # Generate authentic signed HMAC key
         email_to_use = customer_email or f"{payment_id}@customer.kavach.ai"
@@ -189,7 +203,12 @@ class BillingManager:
             try:
                 from core.auth_store import AccountStore
                 store = AccountStore()
-                store.register_or_upgrade_user(email_to_use, tier=tier_short, payment_id=payment_id)
+                store.register_or_upgrade_user(
+                    email_to_use,
+                    tier=tier_short,
+                    payment_id=payment_id,
+                    license_key=license_key,
+                )
             except Exception as e:
                 logger.error(f"Failed to register/upgrade user in AccountStore: {e}", exc_info=True)
 

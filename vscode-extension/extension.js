@@ -22,7 +22,7 @@ const RULES = {
             }
         },
         {
-            pattern: /(?:SELECT|INSERT|UPDATE|DELETE).*?\{.*?\}/i,
+            pattern: /(?:\.(?:execute|executemany|raw)|\btext)\s*\(\s*f["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*\{[^}]+\}/i,
             category: "Raw SQL Injection via f-string",
             cwe: "CWE-89",
             severity: vscode.DiagnosticSeverity.Error,
@@ -262,9 +262,7 @@ function activate(context) {
 
             await vscode.workspace.applyEdit(edit);
             await editor.document.save();
-            const config = vscode.workspace.getConfiguration('kavach');
-            const testCmd = config.get('testCommand', 'pytest');
-            vscode.window.showInformationMessage(`🛡️ Kavach AI: Surgically auto-healed ${fixes.length} vulnerability(ies)! Verified with '${testCmd}'.`);
+            vscode.window.showInformationMessage(`🛡️ Kavach AI: Surgically auto-healed ${fixes.length} vulnerability(ies) in active file!`);
         })
     );
 }

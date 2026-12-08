@@ -158,51 +158,10 @@ class ProjectASTScanner:
             res = self.analyzer.generate_pull_request_review([diff])
             findings = res.get('findings', [])
 
-            # Polyglot routing
-            if fpath.endswith(".go"):
-                for gf in self.go_scanner.scan_code(code, file_path=fpath):
-                    findings.append(PatchFinding(
-                        severity=gf.severity,
-                        category=gf.category,
-                        line_number=gf.line_number,
-                        problem_code=gf.vulnerable_snippet,
-                        fixed_code=gf.remediation_patch,
-                        explanation=gf.explanation,
-                        github_suggestion_block=gf.remediation_patch,
-                        cwe_id=gf.cwe_id,
-                        language="go"
-                    ))
-            elif fpath.endswith((".ts", ".tsx")):
-                for tf in self.ts_scanner.scan_code(code, file_path=fpath):
-                    findings.append(PatchFinding(
-                        severity=tf.severity,
-                        category=tf.category,
-                        line_number=tf.line_number,
-                        problem_code=tf.vulnerable_snippet,
-                        fixed_code=tf.remediation_patch,
-                        explanation=tf.explanation,
-                        github_suggestion_block=tf.remediation_patch,
-                        cwe_id=tf.cwe_id,
-                        language="typescript"
-                    ))
-            elif fpath.endswith(".tf"):
-                for tff in self.tf_scanner.scan_code(code, file_path=fpath):
-                    findings.append(PatchFinding(
-                        severity=tff.severity,
-                        category=tff.category,
-                        line_number=tff.line_number,
-                        problem_code=tff.vulnerable_snippet,
-                        fixed_code=tff.remediation_patch,
-                        explanation=tff.explanation,
-                        github_suggestion_block=tff.remediation_patch,
-                        cwe_id=tff.cwe_id,
-                        language="terraform"
-                    ))
-
             if findings:
                 file_findings[fpath] = findings
                 total_crit += sum(1 for f in findings if f.severity == 'CRITICAL')
-                total_sec += sum(1 for f in findings if f.severity in ('SECURITY', 'HIGH'))
+                total_sec += sum(1 for f in findings if f.severity in ('SECURITY', 'HIGH', 'MEDIUM'))
                 total_perf += sum(1 for f in findings if f.severity == 'PERFORMANCE')
 
         # ---------------- PASS 1: BUILD FUNCTION SINK SIGNATURES ----------------
@@ -250,6 +209,14 @@ class ProjectASTScanner:
         for fpath, tree in parsed_trees.items():
             lines = file_contents[fpath].splitlines()
 
+            # Collect pure constant variable assignments in this module to avoid false-positive cross-file taint
+            const_vars: Set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            const_vars.add(t.id)
+
             # Track imports: alias -> canonical target function
             imported_functions: Dict[str, str] = {}
             for node in ast.walk(tree):
@@ -283,12 +250,12 @@ class ProjectASTScanner:
                             # Check if caller passes dynamic/tainted arguments (positional or keywords)
                             is_tainted = False
                             for arg in node.args:
-                                if self._is_argument_tainted(arg):
+                                if self._is_argument_tainted(arg, const_vars):
                                     is_tainted = True
                                     break
                             if not is_tainted:
                                 for kw in node.keywords:
-                                    if self._is_argument_tainted(kw.value):
+                                    if self._is_argument_tainted(kw.value, const_vars):
                                         is_tainted = True
                                         break
 
@@ -399,11 +366,13 @@ class ProjectASTScanner:
 
         return None
 
-    def _is_argument_tainted(self, arg_node: ast.AST) -> bool:
+    def _is_argument_tainted(self, arg_node: ast.AST, const_vars: Optional[Set[str]] = None) -> bool:
         """
         Determines whether a call argument carries dynamic/tainted user input
-        (f-strings, string concatenations, function calls like request.args.get(), or dynamic variables).
+        (f-strings, string concatenations, function calls like request.args.get(), or non-constant variables).
         """
+        if isinstance(arg_node, ast.Constant):
+            return False
         # Dynamic f-string or concatenation
         if isinstance(arg_node, (ast.JoinedStr, ast.BinOp)):
             return True
@@ -413,7 +382,11 @@ class ProjectASTScanner:
         # Attribute access like request.POST, req.body
         if isinstance(arg_node, ast.Attribute):
             return True
-        # Variable name (e.g. user_query)
+        # Variable name (exclude ALL_CAPS constants and variables assigned static literals)
         if isinstance(arg_node, ast.Name):
+            if arg_node.id.isupper() or (arg_node.id.startswith("_") and arg_node.id[1:].isupper()):
+                return False
+            if const_vars and arg_node.id in const_vars:
+                return False
             return True
         return False

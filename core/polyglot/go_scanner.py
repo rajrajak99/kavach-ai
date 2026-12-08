@@ -144,13 +144,23 @@ def extract_go_sanitized_vars(code: str) -> Set[str]:
 
 
 def _go_expr_sanitized(expr: str, sanitized: Set[str]) -> bool:
-    if re.search(r"\b(?:strconv\.(?:Atoi|ParseInt|ParseFloat)|filepath\.Base|html\.EscapeString|template\.HTMLEscapeString|ldap\.EscapeFilter)\s*\(", expr):
-        return True
-    no_str = re.sub(r'`[^`]*`|"[^"]*"', " ", expr)
-    idents = re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b", no_str)
-    ignore = {"fmt", "Sprintf", "exec", "Command", "CommandContext", "db", "tx", "os", "filepath", "http", "c"}
-    vars_used = [i for i in idents if i not in ignore]
-    return bool(vars_used) and any(v in sanitized for v in vars_used)
+    s = re.sub(r"^\s*[a-zA-Z0-9_,\s]+:?=\s*", "", expr)
+    inline_go_san = re.compile(
+        r"\b(?:strconv\.(?:Atoi|ParseInt|ParseFloat|FormatInt|Itoa)|filepath\.Base|html\.EscapeString|template\.HTMLEscapeString|url\.QueryEscape|ldap\.EscapeFilter)\s*\([^()]*\)"
+    )
+    s = inline_go_san.sub(" __SANITIZED__ ", s)
+    s = re.sub(r'`[^`]*`|"[^"]*"', " ", s)
+    s = re.sub(r"(?:[a-zA-Z_][a-zA-Z0-9_]*\.)*[a-zA-Z_][a-zA-Z0-9_]*\s*\(", "(", s)
+    s = re.sub(r"\.[a-zA-Z_][a-zA-Z0-9_]*", " ", s)
+    idents = re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b", s)
+    ignore = {
+        "fmt", "Sprintf", "Fprintf", "exec", "Command", "CommandContext",
+        "db", "tx", "gormDB", "os", "filepath", "ioutil", "http", "ldap", "html", "template", "strconv",
+        "c", "w", "r", "req", "res", "ctx", "context", "err", "nil", "true", "false",
+        "byte", "string", "int", "int64", "uint", "float64",
+    }
+    vars_used = [i for i in idents if i not in ignore and not (len(i) > 1 and i.isupper() and i != "__SANITIZED__")]
+    return bool(vars_used) and all((v in sanitized or v == "__SANITIZED__") for v in vars_used)
 
 
 class GoScanner:

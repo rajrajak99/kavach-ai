@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: rajrajak99/kavach-ai@v1.5.0
+      - uses: rajrajak99/kavach-ai@v1.6.0
         with:
           github-token: \${{ secrets.GITHUB_TOKEN }}
           fail-on: CRITICAL`;
@@ -26,10 +26,10 @@ jobs:
 pip install kavach-ai
 
 # 2. Run AST Audit on your current repository
-kavach scan .
+kavach .
 
 # 3. Apply 1-Click Surgical Self-Healing
-kavach heal . --verify-tests`;
+kavach . --heal`;
 
   const vscodeSnippet = `# Install the official Kavach AI Extension:
 code --install-extension kavach-ai-1.0.0.vsix`;
@@ -144,7 +144,7 @@ code --install-extension kavach-ai-1.0.0.vsix`;
               Run air-gapped security audits in local pre-commit hooks or local developer shells.
             </p>
             <div className="p-2.5 rounded bg-[#09090B] border border-white/[0.08] font-mono text-[11px] text-zinc-300">
-              <code>pip install kavach-ai &amp;&amp; kavach scan .</code>
+              <code>pip install kavach-ai &amp;&amp; kavach .</code>
             </div>
           </div>
           <button
