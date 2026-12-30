@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   regression-gate:
@@ -120,15 +119,72 @@ jobs:
             python scripts/daily_radar.py --merge "${FILES[@]}" --top-k 10 --out radar_report.md
           fi
 
-      - name: Open Single Daily Radar Issue
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload private daily radar report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-radar-report
+          path: radar_report.md
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Write non-sensitive aggregate metrics to job summary
+        shell: bash
         run: |
-          TODAY=$(date -u +%Y-%m-%d)
-          gh issue create \
-            --title "[Daily Radar] $TODAY — Public Repo Triage Candidates" \
-            --body-file radar_report.md \
-            --label "radar" || \
-          gh issue create \
-            --title "[Daily Radar] $TODAY — Public Repo Triage Candidates" \
-            --body-file radar_report.md
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          report_path = Path("radar_report.md")
+          report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+
+          m_scan = re.search(
+              r"Scanned \*\*(\d+)\*\* active public repositories.*?\*\*Top (\d+)\*\*",
+              report,
+          )
+          repos_scanned = m_scan.group(1) if m_scan else "0"
+          selected_count = m_scan.group(2) if m_scan else "0"
+
+          m_noise = re.search(
+              r"Wild-Repo Noise Metrics:\*\* `([\d,]+)` scanned LOC .*? median `([\d.]+)` findings/1k LOC .*? p95 `([\d.]+)` findings/1k LOC",
+              report,
+          )
+          total_loc = m_noise.group(1) if m_noise else "0"
+          median_kloc = m_noise.group(2) if m_noise else "0.00"
+          p95_kloc = m_noise.group(3) if m_noise else "0.00"
+
+          m_cov = re.search(
+              r"Scan Coverage:\*\* `(\d+)` scanned .*? `(\d+)` fetched .*? `(\d+)` cached skipped .*? `(\d+)` tarball/timeout skipped",
+              report,
+          )
+          m_triage = re.search(
+              r"Stage 2 AI Triage:\*\* `(\d+)` verified `TRUE_POSITIVE`",
+              report,
+          )
+          verified_count = m_triage.group(1) if m_triage else selected_count
+
+          lines = [
+              "### Daily Radar Aggregate Metrics (Non-Sensitive)",
+              "",
+              f"- **Repos Scanned:** `{repos_scanned}`",
+              f"- **Total Scanned LOC:** `{total_loc}`",
+              f"- **Median Findings / 1k LOC:** `{median_kloc}`",
+              f"- **p95 Findings / 1k LOC:** `{p95_kloc}`",
+              f"- **Verified High-Confidence Leads:** `{verified_count}`",
+          ]
+          if m_cov:
+              lines.append(
+                  f"- **Coverage:** `{m_cov.group(1)}` scanned · `{m_cov.group(2)}` fetched · `{m_cov.group(3)}` cached skipped · `{m_cov.group(4)}` tarball/timeout skipped"
+              )
+          lines.append("")
+          if "No radar artifacts produced." in report:
+              lines.append("_Note: No radar artifacts were produced in this run._")
+          else:
+              lines.append(
+                  "_Full report uploaded as workflow artifact `daily-radar-report` (retention: 14 days). "
+                  "No target repo names, code snippets, or emails are printed in the job summary._"
+              )
+
+          with summary_path.open("a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
